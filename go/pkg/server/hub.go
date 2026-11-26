@@ -197,12 +197,16 @@ func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.Conve
 }
 
 // attachPage 把页面加入会话并分配 pageId。
+//
+// pageId 必须在全局唯一：h.pages 是全局表，若按会话从 p1 重新编号，
+// 不同会话的首个页面会互相覆盖。因此这里使用全局序号
+// （pageSeq 以空字符串作为全局计数器 key；结构体定义保持不变）。
 func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []string) *core.PageConnection {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	sess := h.resolveSessionLocked(c.siteID, userID, c.sessionID)
-	seq := h.pageSeq[sess.ID] + 1
-	h.pageSeq[sess.ID] = seq
+	seq := h.pageSeq[""] + 1
+	h.pageSeq[""] = seq
 	pageID := fmt.Sprintf("p%d", seq)
 	pc := &core.PageConnection{
 		ID:           pageID,

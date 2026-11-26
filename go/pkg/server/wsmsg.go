@@ -7,14 +7,15 @@ import (
 
 // 上行消息类型
 const (
-	MsgPageHello      = "page.hello"
-	MsgToolRegister   = "tool.register"
-	MsgToolUnregister = "tool.unregister"
-	MsgToolResult     = "tool.result"
-	MsgSnapshotUpdate = "snapshot.update"
-	MsgChatMessage    = "chat.message"
-	MsgChatCancel     = "chat.cancel"
-	MsgPing           = "ping"
+	MsgPageHello       = "page.hello"
+	MsgToolRegister    = "tool.register"
+	MsgToolUnregister  = "tool.unregister"
+	MsgToolResult      = "tool.result"
+	MsgSnapshotUpdate  = "snapshot.update"
+	MsgChatMessage     = "chat.message"
+	MsgChatCancel      = "chat.cancel"
+	MsgConversationNew = "conversation.new"
+	MsgPing            = "ping"
 )
 
 // 下行消息类型
