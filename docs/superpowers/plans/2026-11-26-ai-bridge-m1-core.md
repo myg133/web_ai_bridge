@@ -1010,11 +1010,11 @@ func (c *Catalog) Expose(sess *ConversationSession) []ExposedTool {
 			if suffixAll {
 				et.ToolName = fmt.Sprintf("%s@%s", g.base, et.PageID)
 			}
-			et.Description = fmt.Sprintf("%s【执行页面：%s (%s)", et.Description, et.PageLabel, et.PageID)
+			pageRef := et.PageID
 			if et.Active {
-				et.Description += "，当前页面"
+				pageRef += "，当前页面"
 			}
-			et.Description += "】"
+			et.Description = fmt.Sprintf("%s【执行页面：%s (%s)】", et.Description, et.PageLabel, pageRef)
 			out = append(out, et)
 		}
 	}
