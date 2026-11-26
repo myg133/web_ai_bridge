@@ -54,6 +54,10 @@
 | 认证 | 登录即授权，凭证透传 | AI 能做的 = 用户本来就能做的 |
 | 后端语言 | Go | 客户后端栈 |
 | MCP 实现 | 协议层自研（Streamable HTTP + JSON-RPC 2.0） | 工具表需按 session 动态变化 |
+| 会话粒度 | **一次对话 = 一个 ConversationSession**，跨页面/跨标签共享 | 用户视角的"一个对话"才是一个会话 |
+| 会话历史 | **由框架持有**，每回合作为 `History` 传入 Agent | 框架是会话的事实来源，Agent 无状态化 |
+| 凭证类型 | Bearer / Cookie / 自定义 header 三类均支持，**仅透传不管理** | 框架不引入凭证生命周期负担 |
+| 站点隔离 | 按宿主的 **host/origin** 划分 Site，Site 为工具命名空间 | 一个框架服务可托管多客户站点 |
 
 ---
 
@@ -62,7 +66,11 @@
 | 术语 | 含义 |
 |---|---|
 | **Tool** | 一项 AI 可调用的能力的统一描述与执行入口 |
-| **Session** | 一个浏览器页面与框架之间的连接态，含身份与页面上下文 |
+| **Site** | 一个租户站点，由宿主的 host/origin 唯一确定，是工具命名空间与隔离边界 |
+| **ConversationSession** | 一次对话会话，含身份、会话历史与参与的页面集合；跨页面、跨浏览器标签共享 |
+| **PageConnection** | 一个物理浏览器页面（标签页 / iframe）与框架的连接态，承载该页面注册的工具 |
+| **pageId** | 会话内页面的短标识（`p1`、`p2`…），用于把工具调用定位到目标页面 |
+| **ScopePage 工具** | 属于某个 PageConnection、在浏览器内执行的工具（对模型同构于服务端工具） |
 | **Executor** | 唯一的工具执行入口，负责路由、超时、结果归一 |
 | **Binding** | session 上的一个工具绑定，含 toolSpec 与执行通道 |
 | **Bridge（宿主桥接）** | 嵌入形态下，宿主页面暴露 DOM 能力的通道 |
@@ -75,39 +83,31 @@
 ## 3. 系统总览
 
 ```
-┌────────────────────┐                                       ┌────────────────────────────┐
-│    浏览器页面        │                                       │      AI-Bridge Server (Go) │
-│                    │        ① WebSocket (长连接)             │                            │
-│  ┌──────────────┐  │  ───────────────────────────────────►  │  ┌──────────────────────┐  │
-│  │ AI 按钮/聊天  │  │                                       │  │  SessionHub          │  │
-│  │  (C形态:框架  │  │  ② tool.invoke 下发                  │  │   WS 连接管理        │  │
-│  │   托管浮层)   │  │  ◄──────────────────────────────────  │  │   session 表         │  │
-│  └──────────────┘  │                                       │  ├──────────────────────┤  │
-│                    │  ③ tool.result 回传                   │  │  ToolRegistry        │  │
-│  ┌──────────────┐  │  ───────────────────────────────────►  │  │   server/session 工具│  │
-│  │ ToolHost     │  │                                       │  ├──────────────────────┤  │
-│  │  工具执行器   │  │  ④ chat.message / chat.delta          │  │  ToolExecutor        │  │
-│  └──────────────┘  │  ◄──────────────────────────────────  │  │   路由+超时+摘除     │  │
-│                    │                                       │  ├──────────────────────┤  │
-│  ┌──────────────┐  │  ⑤ tool.register / snapshot          │  │  ChatRelay           │  │
-│  │ DomMounter   │  │  ───────────────────────────────────►  │  │   浏览器↔Agent 回合  │  │
-│  │  DOM 扫描    │  │                                       │  ├──────────────────────┤  │
-│  └──────────────┘  │                                       │  │  McpBridge           │  │
-│                    │                                       │  │   /mcp/{sessionId}    │  │
-│  ┌──────────────┐  │                                       │  │   动态工具集         │  │
-│  │ 宿主 Bridge  │  │                                       │  └──────────────────────┘  │
-│  │ (C形态)      │  │                                       │                            │
-│  └──────────────┘  │                                       └────────────────────────────┘
-│                    │                                                  ▲
-└────────────────────┘                                                  │
-                                                        ⑥ MCP (Streamable HTTP)
-                                                                        │
-                                                        ┌───────────────┴───────────────┐
-                                                        │  后端 Agent 应用 (Go/任意)     │
-                                                        │  ├ AgentBridge  工具表→loop   │
-                                                        │  └ ChatHandler  对话回合实现   │
-                                                        └───────────────────────────────┘
+┌──────────────────┐  ② ③        ┌────────────────────────────────────────────┐
+│  浏览器页面 A     │◄────────────►│      AI-Bridge Server (Go)                 │
+│  (tab / iframe)  │   WebSocket  │                                            │
+│  · ToolHost      │              │  ┌──────────────────────────────────────┐  │
+│  · DomMounter    │              │  │ ConversationSession                 │  │
+└──────────────────┘              │  │  sessionId / userId / siteId         │  │
+                                  │  │  history[] / pageIds[]              │  │
+┌──────────────────┐  ② ③        │  ├──────────────────────────────────────┤  │
+│  浏览器页面 B     │◄────────────►│  │ SessionHub (PageConnection 表)      │  │
+│  (另一个 tab)     │   WebSocket  │  │  clientId → pageId → sessionId      │  │
+└──────────────────┘              │  ├──────────────────────────────────────┤  │
+                                  │  │ ToolRegistry                        │  │
+                                  │  │  server 工具 + page 工具             │  │
+┌──────────────────┐              │  ├──────────────────────────────────────┤  │
+│  后端 Agent 应用  │  ⑥ MCP      │  │ ToolExecutor  路由+目标页+超时      │  │
+│  AgentBridge     │◄────────────►│  ├──────────────────────────────────────┤  │
+│  ChatHandler     │  Streamable  │  │ ChatRelay  框架持有会话历史        │  │
+└──────────────────┘   HTTP       │  ├──────────────────────────────────────┤  │
+                                  │  │ McpBridge  /mcp/{sessionId}        │  │
+                                  │  │  动态工具集 + list_pages           │  │
+                                  │  └──────────────────────────────────────┘  │
+                                  └────────────────────────────────────────────┘
 ```
+
+**会话与页面的关系**：一个 `ConversationSession` 可包含多个 `PageConnection`（多个标签页、甚至多个浏览器）。同一用户的多个页面默认加入**当前活动对话**；用户显式新建对话时，旧对话保留但页面切换到新会话。
 
 ### 3.1 两条主链路
 
@@ -115,7 +115,8 @@
 
 ```
 Agent → MCP tools/call("order.submit", args)
-      → ToolExecutor：scope=session → 查 session → WS 下发 tool.invoke
+      → ToolExecutor：scope=page → 解析目标页 → 定位 PageConnection
+      → WS 下发 tool.invoke（带 pageId）
       → 浏览器 ToolHost 执行 → WS 回传 tool.result
       → ToolExecutor 归一为 ToolResult → 返回给 Agent
 ```
@@ -126,11 +127,14 @@ Agent 全程不感知浏览器存在，感知上等价于调用了一个本地�
 
 ```
 用户输入 → WS chat.message
-        → ChatRelay → Agent 应用 ChatHandler（持有会话历史）
+        → ChatRelay → 框架追加到 ConversationSession.History
+        → Agent 应用 ChatHandler（收到 Turn，内含 History 与工具表）
         → Agent 调 LLM → 返回 tool_call → Agent 经 MCP 调框架工具
-        → 命中前端工具时走上面工具链路
+        → 命中页面工具时走上面工具链路
         → Agent 流式吐字 → ChatRelay → WS chat.delta → 前端渲染
 ```
+
+**多页面下的对话发起方**：任何页面都能发起对话；它们共享同一个 `ConversationSession` 的历史。因此模型上下文不会因切换标签页而丢失。
 
 ### 3.2 部署形态
 
@@ -150,6 +154,8 @@ srv.RegisterChatHandler(myHandler)   // func(ctx, Turn) (<-chan Event, error)
 srv.RegisterChatHandlerHTTP(myHandlerURL)
 ```
 
+**会话历史的唯一权威在框架**。Agent 应用在 `Turn.History` 中拿到完整历史，自己**不应**另外维护历史；框架在每回合结束后追加本回合的 user/assistant 消息。
+
 ---
 
 ## 4. 核心抽象（Go: `pkg/core`）
@@ -161,8 +167,8 @@ srv.RegisterChatHandlerHTTP(myHandlerURL)
 ```go
 type Scope string
 const (
-    ScopeServer  Scope = "server"   // 在服务端执行
-    ScopeSession Scope = "session"  // 在某个浏览器 session 内执行
+    ScopeServer Scope = "server"  // 在服务端（Agent 应用进程内）执行
+    ScopePage   Scope = "page"    // 在某个浏览器页面的 PageConnection 内执行
 )
 
 type ToolSpec struct {
@@ -191,9 +197,9 @@ type ToolCtx struct {
 }
 ```
 
-**关键不变式**：`ScopeServer` 与 `ScopeSession` 的工具对模型完全同构——同样的 name / description / inputSchema。模型无法、也不需要区分两类工具。
+**关键不变式**：`ScopeServer` 与 `ScopePage` 的工具对模型完全同构——同样的 name / description / inputSchema。模型无法、也不需要区分两类工具。
 
-`ScopeSession` 的工具没有 `Handler`：执行由浏览器完成。
+`ScopePage` 的工具没有 `Handler`：执行由浏览器完成，且额外携带一个**目标页标识**（见 §4.5）。
 
 ### 4.2 ToolResult
 
@@ -217,23 +223,47 @@ type UIPayload struct {
 }
 ```
 
-### 4.3 Session 与 Binding
+### 4.3 Site / ConversationSession / PageConnection
 
 ```go
-type Session struct {
-    ID           string
-    ClientID     string          // 浏览器客户端实例 ID，用于断线重连后恢复 session
-    UserID       string
-    Credentials  *Credentials
-    Page         PageInfo        // route / title / url
-    ConnectedAt  time.Time
-    Capabilities []string        // 前端声明的能力标签，用于动态裁剪
-    Bindings     map[string]*Binding
+// Site：一个租户站点，由宿主的 host/origin 唯一确定。
+// 是工具命名空间与数据隔离边界。同名工具在不同 Site 下互不冲突。
+type Site struct {
+    ID       string  // 归一化后的 host，如 "acme.com"
+    Origin   string  // 原始 origin
+    TenantID string
 }
 
+// ConversationSession：一次对话会话。跨页面、跨标签、跨浏览器共享。
+// 会话历史由框架持有，是唯一权威。
+type ConversationSession struct {
+    ID          string
+    SiteID      string
+    UserID      string
+    Credentials *Credentials
+    History     []Message      // 框架持有的完整对话历史
+    PageIDs     []string       // 参与本会话的页面
+    ActivePage  string         // 最近活跃的 pageId，供模型参考
+    CreatedAt   time.Time
+    UpdatedAt   time.Time
+}
+
+// PageConnection：一个物理浏览器页面的连接态。
+type PageConnection struct {
+    ID           string  // pageId，会话内短标识，如 "p1"
+    ClientID     string  // 浏览器客户端实例 ID，用于断线重连后恢复
+    SessionID    string  // 所属对话会话
+    SiteID       string
+    Page         PageInfo
+    ConnectedAt  time.Time
+    Capabilities []string    // 前端声明的能力标签
+    Bindings     map[string]*Binding  // 该页面注册的工具
+}
+
+// Binding：页面上一个工具的绑定
 type Binding struct {
     Spec      *ToolSpec
-    InvokeID  string
+    PageID    string
     ExpiresAt time.Time
 }
 
@@ -259,15 +289,20 @@ type Credentials struct {
 
 ```go
 func (e *Executor) Invoke(ctx, name string, args json.RawMessage, opt InvokeOptions) (ToolResult, error)
+
+type InvokeOptions struct {
+    SessionID string  // 必填：目标对话会话
+    PageID    string  // ScopePage 时可选，指定目标页；缺省走 §4.5 解析
+}
 ```
 
 执行流程：
 
 1. 从 `ToolRegistry` 取 `ToolSpec`；不存在 → `INVALID_TOOL`。
 2. `ScopeServer` → 直接 `await handler(args, ctx)`。
-3. `ScopeSession` →
-   a. 按 `opt.SessionID` 定位 session；session 不存在或已断连 → `PAGE_GONE`，并从注册表摘除该绑定。
-   b. 通过 `Transport`（接口，WS 是其实现）下发 `tool.invoke`，携带 `invokeId`。
+3. `ScopePage` →
+   a. 解析目标页（§4.5）；解析不出或页面已断连 → `PAGE_GONE`，并从注册表摘除该绑定。
+   b. 通过 `Transport`（接口，WS 是其实现）下发 `tool.invoke`，携带 `invokeId` 与 `pageId`。
    c. 等待 `tool.result` 回调；默认超时 **30s**（server 工具可按工具覆盖）→ `TIMEOUT`（retriable）。
    d. 收到结果后归一化为 `ToolResult`。
 4. 所有路径统一返回 `ToolResult`，错误也用 `ToolResult{OK:false, Error:...}` 表达，便于映射为 MCP 的 `isError` 响应。
@@ -276,9 +311,39 @@ func (e *Executor) Invoke(ctx, name string, args json.RawMessage, opt InvokeOpti
 
 ```go
 type Transport interface {
-    Send(sessionID string, msg OutboundMessage) error
+    Send(pageID string, msg OutboundMessage) error
 }
 ```
+
+### 4.5 目标页解析（多页面下的工具定位）
+
+一个会话可能同时挂着多个页面（多个标签页），同一个工具名可能在多个页面存在。模型看到的工具表必须能无歧义地定位。
+
+**暴露给模型的形态**：
+
+| 情形 | MCP tool name | description 附加信息 |
+|---|---|---|
+| 服务端工具 | `order.submit` | 无 |
+| 页面工具，仅一个页面注册 | `order.submit` | `【执行页面：订单详情 (p1)】` |
+| 页面工具，多页面同名 | `order.submit@p2` | `【执行页面：订单详情 (p2)】` |
+| 页面工具，且注册在活跃页 | `order.submit` | `【执行页面：订单详情 (p1，当前页面)】` |
+
+额外暴露一个内置工具：
+
+```
+list_pages() → [{ pageId, label, route, active, toolNames[] }]
+```
+
+模型可用它发现会话中有哪些页面、每个页面能干什么。
+
+**解析规则**（`opt.PageID` 为空时）：
+
+1. 若工具名带 `@pageId` 后缀 → 直接定位该页；
+2. 若该名称在会话内唯一注册 → 定位该页；
+3. 若注册在 `ActivePage` 上 → 定位活跃页；
+4. 否则 → `PAGE_GONE`（retriable），错误信息提示模型先调 `list_pages()`。
+
+> 活跃页定义：最近一次收到该页面 `snapshot.update` 或 `tool.result` 的页面。
 
 ---
 
@@ -351,6 +416,8 @@ ai.declare({
 | `scroll(handle)` | 滚动到元素 |
 
 ### 5.3 形态 C：外链嵌入
+
+**Site 的确定**：框架根据浏览器请求的 `Origin` / `Host` 头归一化为 `SiteID`（如 `acme.com`）。同一框架服务可同时托管多个客户站点，彼此的会话、工具、历史完全隔离，工具名仅在 Site 内要求唯一。
 
 **默认实现：script 注入 + 框架托管浮层**（同页上下文，DOM 能力自动可用）。
 
@@ -430,7 +497,8 @@ ai.declare({
 
 | type | payload | 说明 |
 |---|---|---|
-| `session.hello` | `{ siteId, userToken?, capabilities[], page }` | 建连后首帧，绑定身份与页面 |
+| `page.hello` | `{ clientId, sessionId?, userToken?, capabilities[], page }` | 建连后首帧。`sessionId` 为空则新建对话会话 |
+| `conversation.new` | `{}` | 用户显式新建一个对话会话；当前页面转入新会话 |
 | `tool.register` | `{ tools: ToolSpec[] }` | 注册本页面提供的工具（形态 A / B 命名元素） |
 | `tool.unregister` | `{ names: string[] }` | 移除工具 |
 | `tool.result` | `{ invokeId, result: ToolResult, snapshotRev? }` | 工具执行结果 |
@@ -443,26 +511,33 @@ ai.declare({
 
 | type | payload | 说明 |
 |---|---|---|
-| `session.ready` | `{ sessionId, userId, features }` | 建连确认 |
-| `tool.invoke` | `{ invokeId, name, args, credentials?, timeoutMs? }` | 下发工具调用 |
+| `page.ready` | `{ clientId, pageId, sessionId, userId, features }` | 建连确认；`sessionId` 为本次对话会话 |
+| `tool.invoke` | `{ invokeId, pageId, name, args, credentials?, timeoutMs? }` | 下发工具调用 |
 | `tool.revoke` | `{ names }` | 框架侧摘除工具 |
 | `snapshot.request` | `{ reason }` | 请求前端重新推送快照 |
+| `conversation.switched` | `{ sessionId }` | 告知页面会话已切换（其他标签页新建对话时） |
 | `chat.delta` | `{ turnId, text }` | 流式文本增量 |
 | `chat.done` | `{ turnId, stopReason }` | 回合结束 |
 | `chat.error` | `{ turnId, message }` | 回合异常 |
 | `ping` | `{ ts }` | 心跳 |
 
-**心跳与重连**：服务端 30s 未收到 `ping` 判定断连；客户端指数退避重连（1s→30s 上限），重连后重发 `session.hello` + `tool.register`，服务端按 `clientId` 恢复 session（保留 sessionId，重置绑定，重发当前工具集）。
+**心跳与重连**：服务端 30s 未收到 `ping` 判定断连；客户端指数退避重连（1s→30s 上限），重连后重发 `page.hello`（带原 `clientId`）+ `tool.register`，服务端按 `clientId` 恢复 `PageConnection`（保留 `pageId` 与 `sessionId`，重置绑定，重发当前工具集）。
+
+**会话绑定规则**：
+- 页面首次连接 → 若未携带 `sessionId`，框架新建一个 `ConversationSession` 并把页面加入其中；
+- 同一浏览器多个标签页默认加入**同一个**活动会话（按 `siteId + userId` 查找最近活动会话）；
+- 页面携带了 `sessionId` → 直接加入该会话（实现"多浏览器共享一个对话"）；
+- 任一页面发 `conversation.new` → 新建会话，当前页面转入；其他页面收到 `conversation.switched` 提示。
 
 ### 7.2 MCP 桥接（Agent ↔ 框架）
 
-- **传输**：Streamable HTTP（HTTP POST + SSE 响应），端点 `/mcp/{sessionId}`。
+- **传输**：Streamable HTTP（HTTP POST + SSE 响应），端点 `/mcp/{sessionId}`，其中 `sessionId` 是 **ConversationSession ID**（而非页面 ID）。
 - **协议**：JSON-RPC 2.0，实现 `initialize`、`tools/list`、`tools/call`、`notifications/tools/list_changed`。
 - **鉴权**：`sessionId` 必须有效且未过期；sessionId 由浏览器侧持有，Agent 应用在建立 session 后获得。跨进程场景下 Agent 应用需由服务端接口换取（见 §7.3）。
-- **工具表动态性**：`tools/list` 返回 **server tools + 该 session 的前端工具**。session 工具集变化时，框架向该 session 的 MCP 连接推送 `notifications/tools/list_changed`，客户端重新拉取。
+- **工具表动态性**：`tools/list` 返回 **server tools + 该 session 下所有页面的工具**（按 §4.5 做同名消歧）+ 内置 `list_pages`。工具集变化时，框架向该 session 的 MCP 连接推送 `notifications/tools/list_changed`，客户端重新拉取。
 - **工具映射**：
-  - `ToolSpec.name` → MCP `name`
-  - `ToolSpec.description` → MCP `description`
+  - `ToolSpec.name` → MCP `name`（同名时带 `@pageId` 后缀）
+  - `ToolSpec.description` → MCP `description`（追加 `【执行页面：…】`）
   - `ToolSpec.inputSchema` → MCP `inputSchema`
   - `ToolSpec.annotations` → MCP `annotations`（`readOnlyHint` / `destructiveHint` / `idempotentHint`）
 - **结果映射**：
@@ -482,11 +557,13 @@ type ChatHandler interface {
 }
 
 type Turn struct {
-    SessionID string
+    SessionID string        // ConversationSession ID
+    SiteID    string
     UserID    string
     Text      string
-    History   []Message   // 框架维护的会话历史
-    Tools     []ToolSpec  // 当前可用工具表
+    History   []Message     // 框架持有的完整会话历史（权威副本）
+    Tools     []ToolSpec    // 当前可用工具表（含页面消歧后的 name）
+    Pages     []PageBrief   // [{PageID, Label, Route, Active}]
 }
 
 type ChatEvent struct {
@@ -518,13 +595,29 @@ Go 与 TS 两侧的类型定义**从同一份 JSON Schema 生成**，避免双�
 
 **原则：登录即授权。工具集本身即用户能力的表达，框架不额外维护 RBAC。**
 
-1. **Session 携带身份**：`session.userId` + `session.credentials`（宿主传入的用户 token）。
+1. **会话携带身份**：`ConversationSession.userId` + `Credentials`（宿主传入的用户凭证）。
 2. **凭证透传**：Executor 下发 `tool.invoke` 时附带 `credentials`。浏览器 SDK 用该凭证调用业务 API —— **AI 能执行的操作 = 用户本来就能执行的操作**，天然无越权。
-3. **服务端工具**：在 Agent 应用内执行，其鉴权沿用 Agent 应用自身的用户上下文（Agent 应用从 session 取 userId/credentials 自行校验）。
+3. **服务端工具**：在 Agent 应用内执行，其鉴权沿用 Agent 应用自身的用户上下文（Agent 应用从 `Turn` 取 `userId`/`credentials` 自行校验）。
 4. **MCP 端点**：`/mcp/{sessionId}` 校验 session 有效性；session 失效即拒绝调用。
 5. **凭证保管**：框架**不落库、不写日志**。`Credentials` 仅存在于 session 内存态，随 session 销毁即消失。日志中一律脱敏。
 
-> 破坏性操作的二次确认属于**体验层**，非权限层，由工具自身 `annotations.destructiveHint` 触发前端确认弹窗。第一版实现为可选开关。
+### 8.1 凭证类型
+
+框架支持三类凭证，**仅做透传，不做生命周期管理**：
+
+| Type | 载体 | 浏览器 SDK 应用方式 |
+|---|---|---|
+| `bearer` | `Authorization: Bearer <token>` | 设置请求头 |
+| `cookie` | `Cookie: <k>=<v>; ...` | 设置请求头（同源场景浏览器会自动带上；跨域需 `credentials: 'include'` + 正确的 CORS 头） |
+| `header` | 自定义头（如 `X-Tenant-Id`） | 按 `Headers` map 设置 |
+
+**框架的职责边界**：
+
+- ✅ 透传：把凭证原样放进 `tool.invoke` / `Turn`
+- ✅ 通用：把凭证落到 HTTP 请求上（`bearer` / `header` 直接映射；`cookie` 需宿主配合 CORS）
+- ❌ 不做：token 刷新、过期检测、持久化、多凭证选择
+
+> 若后续需要「token 过期自动刷新」，再引入 `CredentialProvider` 钩子（框架回调宿主获取新凭证）。**第一版不做**。
 
 ---
 
@@ -534,7 +627,7 @@ Go 与 TS 两侧的类型定义**从同一份 JSON Schema 生成**，避免双�
 |---|---|---|---|
 | 工具不存在 | `INVALID_TOOL` | false | 返回模型 |
 | 参数校验失败 | `INVALID_ARGS` | false | 返回模型并附 schema |
-| 浏览器断连 | `PAGE_GONE` | true | 摘除该 session 绑定；工具从工具表移除 |
+| 浏览器断连 | `PAGE_GONE` | true | 摘除该页面的工具绑定；工具从工具表移除 |
 | 执行超时 | `TIMEOUT` | true | 默认 30s，可按工具覆盖 |
 | 用户取消 | `USER_CANCELLED` | false | 返回模型 |
 | handle 失效 | `INVALID_HANDLE` | true | 提示模型先 `read_page()` |
@@ -551,7 +644,8 @@ Go 与 TS 两侧的类型定义**从同一份 JSON Schema 生成**，避免双�
 ai-bridge/
 ├── go/
 │   ├── go.mod                        module github.com/<org>/ai-bridge/go
-│   ├── pkg/core/                     纯逻辑：ToolSpec / ToolResult / Session / Executor
+│   ├── pkg/core/                     纯逻辑：ToolSpec / ToolResult / Site /
+│   │                                #   ConversationSession / PageConnection / Executor
 │   │   └── *_test.go                 核心逻辑必须 100% 覆盖
 │   ├── pkg/server/                   HTTP + WS + MCP Bridge + ChatRelay + SessionHub
 │   ├── pkg/agent/                    Agent 侧 SDK：MCP client 封装 + ChatHandler 辅助
@@ -593,21 +687,23 @@ ai-bridge/
 ## 12. 里程碑
 
 ### M1 — 内核（可跑通最小闭环）
-- `pkg/core`：ToolSpec / ToolResult / Session / Executor
+- `pkg/core`：ToolSpec / ToolResult / Site / ConversationSession / PageConnection / Executor
 - `pkg/server`：SessionHub（WS）+ ToolRegistry + ToolExecutor
 - `js/packages/core`：WS client + ToolHost
 - MCP Bridge：`initialize` / `tools/list` / `tools/call`
-- 端到端：一个 server 工具 + 一个 session 工具，Agent 经 MCP 调用前端工具
+- 端到端：一个 server 工具 + 一个页面工具，Agent 经 MCP 调用前端工具
 
 ### M2 — 老项目接入（形态 B）
 - `js/packages/dom`：DOM 扫描、快照、handle 映射、原子原语
 - `read_page()` 与快照增量更新
 - `INVALID_HANDLE` 处理与自动重读
 
-### M3 — 对话回路
+### M3 — 对话回路 + 多页面会话
 - Chat Relay：同进程 ChatHandler + 跨进程 HTTP/SSE
-- 会话历史管理、取消、超时
-- 前端流式渲染
+- 框架持有会话历史，每回合传入 `Turn.History`
+- 多页面/多浏览器共享同一 `ConversationSession`；`conversation.new` / `conversation.switched`
+- 目标页解析（§4.5）+ `list_pages` 内置工具
+- 取消、超时、前端流式渲染
 
 ### M4 — 外链嵌入（形态 C）
 - `embed.js`：script 注入、浮层 UI、身份传递（token 优先 / cookie 回退）
@@ -631,9 +727,17 @@ ai-bridge/
 
 ---
 
-## 14. 未决问题（实现前需确认）
+## 14. 已确认的设计决议（2026-11-26）
 
-1. **会话历史归属**：框架维护浏览器侧历史，还是完全交给 Agent 应用？（当前设计：框架持有 `History` 并在每回合传入，Agent 应用可覆盖）
-2. **多 session 的工具表**：同一用户开多个页面时，Agent 侧看到的是各 session 工具的并集还是可指定？（当前设计：`/mcp/{sessionId}` 按 session 隔离）
-3. **凭证类型**：仅 Bearer token，还是需支持 Cookie / 自定义 header？
-4. **多站点隔离**：同一框架服务托管多个客户站点时，工具名冲突如何避免？（当前设计：`siteId` 命名空间 + `name` 全局唯一约束，部署时校验）
+| # | 问题 | 决议 |
+|---|---|---|
+| 1 | 会话历史归属 | **框架持有**，每回合以 `Turn.History` 传入；Agent 应用不自行维护历史 |
+| 2 | 会话粒度 | **一次对话 = 一个 ConversationSession**；多页面、多标签、多浏览器默认共享同一会话；用户显式新建对话时才开新会话 |
+| 3 | 凭证类型 | **Bearer / Cookie / 自定义 header 三类均支持，框架仅透传**，不做刷新与持久化；后续可扩展 `CredentialProvider` |
+| 4 | 多站点隔离 | **按宿主 host/origin 划分 Site**，Site 为工具命名空间与数据隔离边界；工具名仅在 Site 内唯一 |
+
+## 15. 遗留的低优先级问题
+
+1. **会话内旧页面是否可跨会话保留**：同一用户在标签页 A 开启新对话时，标签页 B 仍留在旧会话还是跟随切换？当前设计：B 不跟随，需显式加入。
+2. **`read_page()` 是否计入工具表**：它会随每个页面注册（同名），还是作为会话级内置工具？当前设计：会话级内置工具，返回所有页面的快照。
+3. **凭证在浏览器侧的安全落地**：`cookie` 类型在跨域 iframe 场景下需宿主配合 CORS 与 `SameSite` 策略，需在接入文档中给出推荐配置。
