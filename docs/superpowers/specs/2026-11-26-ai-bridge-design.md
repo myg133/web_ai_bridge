@@ -328,13 +328,17 @@ type Transport interface {
 | 页面工具，多页面同名 | `order.submit@p2` | `【执行页面：订单详情 (p2)】` |
 | 页面工具，且注册在活跃页 | `order.submit` | `【执行页面：订单详情 (p1，当前页面)】` |
 
-额外暴露一个内置工具：
+**内置工具**：
 
-```
-list_pages() → [{ pageId, label, route, active, toolNames[] }]
-```
+| 工具 | 作用域 | 用途 |
+|---|---|---|
+| `list_pages()` | 会话级（框架提供） | 返回会话中所有页面及其工具集，让模型发现可操作对象 |
+| `read_page()` | 页面级（每页各注册一份） | 拉取**该页面**的结构化快照 |
 
-模型可用它发现会话中有哪些页面、每个页面能干什么。
+```go
+// list_pages 返回
+[{ pageId, label, route, active, toolNames[] }]
+```
 
 **解析规则**（`opt.PageID` 为空时）：
 
@@ -408,12 +412,14 @@ ai.declare({
 
 | 原语 | 说明 |
 |---|---|
-| `read_page()` | 拉取结构化页面快照 |
+| `read_page()` | 拉取**当前页面**的结构化快照（每页一个，同名时按 §4.5 消歧） |
 | `click(handle)` | 点击元素 |
 | `fill(handle, value)` | 填写 input / textarea / select |
 | `select(handle, value)` | 下拉选择 |
 | `read(handle)` | 读取元素文本 / value / 状态 |
 | `scroll(handle)` | 滚动到元素 |
+
+> `read_page()` 等原语是**页面级工具**（scope=page），每个页面各自注册一份；同名时框架按 §4.5 消歧（如 `read_page@p2`），description 标注执行页面。
 
 ### 5.3 形态 C：外链嵌入
 
@@ -498,7 +504,7 @@ ai.declare({
 | type | payload | 说明 |
 |---|---|---|
 | `page.hello` | `{ clientId, sessionId?, userToken?, capabilities[], page }` | 建连后首帧。`sessionId` 为空则新建对话会话 |
-| `conversation.new` | `{}` | 用户显式新建一个对话会话；当前页面转入新会话 |
+| `conversation.new` | `{}` | 用户显式新建一个对话会话；全用户页面跟随切换 |
 | `tool.register` | `{ tools: ToolSpec[] }` | 注册本页面提供的工具（形态 A / B 命名元素） |
 | `tool.unregister` | `{ names: string[] }` | 移除工具 |
 | `tool.result` | `{ invokeId, result: ToolResult, snapshotRev? }` | 工具执行结果 |
@@ -515,7 +521,7 @@ ai.declare({
 | `tool.invoke` | `{ invokeId, pageId, name, args, credentials?, timeoutMs? }` | 下发工具调用 |
 | `tool.revoke` | `{ names }` | 框架侧摘除工具 |
 | `snapshot.request` | `{ reason }` | 请求前端重新推送快照 |
-| `conversation.switched` | `{ sessionId }` | 告知页面会话已切换（其他标签页新建对话时） |
+| `conversation.switched` | `{ sessionId, reason }` | 告知页面会话已切换（任一标签页新建对话时） |
 | `chat.delta` | `{ turnId, text }` | 流式文本增量 |
 | `chat.done` | `{ turnId, stopReason }` | 回合结束 |
 | `chat.error` | `{ turnId, message }` | 回合异常 |
@@ -523,18 +529,21 @@ ai.declare({
 
 **心跳与重连**：服务端 30s 未收到 `ping` 判定断连；客户端指数退避重连（1s→30s 上限），重连后重发 `page.hello`（带原 `clientId`）+ `tool.register`，服务端按 `clientId` 恢复 `PageConnection`（保留 `pageId` 与 `sessionId`，重置绑定，重发当前工具集）。
 
-**会话绑定规则**：
-- 页面首次连接 → 若未携带 `sessionId`，框架新建一个 `ConversationSession` 并把页面加入其中；
-- 同一浏览器多个标签页默认加入**同一个**活动会话（按 `siteId + userId` 查找最近活动会话）；
-- 页面携带了 `sessionId` → 直接加入该会话（实现"多浏览器共享一个对话"）；
-- 任一页面发 `conversation.new` → 新建会话，当前页面转入；其他页面收到 `conversation.switched` 提示。
+**会话绑定规则（跟随语义）**：
+
+- 每个 `(Site, User)` 同时**只有一个活动对话会话**；
+- 页面首次连接 → 自动加入该用户的活动会话（无则新建）；
+- 同一用户的所有页面 / 标签页 / 浏览器**默认跟随**该活动会话；
+- 任一页面发 `conversation.new` → 框架归档旧会话、新建新会话，并向该用户的**所有页面**广播 `conversation.switched`，全部切换到新会话；
+- 页面在 `page.hello` 中**显式携带** `sessionId` → 固定加入该指定会话（用于恢复历史对话），此时不跟随后续新建；
+- 归档的会话保留完整历史，可由宿主 UI 提供"恢复对话"入口（框架提供 API，不提供 UI）。
 
 ### 7.2 MCP 桥接（Agent ↔ 框架）
 
 - **传输**：Streamable HTTP（HTTP POST + SSE 响应），端点 `/mcp/{sessionId}`，其中 `sessionId` 是 **ConversationSession ID**（而非页面 ID）。
 - **协议**：JSON-RPC 2.0，实现 `initialize`、`tools/list`、`tools/call`、`notifications/tools/list_changed`。
 - **鉴权**：`sessionId` 必须有效且未过期；sessionId 由浏览器侧持有，Agent 应用在建立 session 后获得。跨进程场景下 Agent 应用需由服务端接口换取（见 §7.3）。
-- **工具表动态性**：`tools/list` 返回 **server tools + 该 session 下所有页面的工具**（按 §4.5 做同名消歧）+ 内置 `list_pages`。工具集变化时，框架向该 session 的 MCP 连接推送 `notifications/tools/list_changed`，客户端重新拉取。
+- **工具表动态性**：`tools/list` 返回 **server tools + 该 session 下所有页面的工具**（按 §4.5 做同名消歧）+ 内置 `list_pages`。`read_page` 等页面原语由各页面自行注册。工具集变化时，框架向该 session 的 MCP 连接推送 `notifications/tools/list_changed`，客户端重新拉取。
 - **工具映射**：
   - `ToolSpec.name` → MCP `name`（同名时带 `@pageId` 后缀）
   - `ToolSpec.description` → MCP `description`（追加 `【执行页面：…】`）
@@ -709,9 +718,11 @@ ai-bridge/
 - `embed.js`：script 注入、浮层 UI、身份传递（token 优先 / cookie 回退）
 - `host-bridge.js` + `postMessage` 跨域桥接
 - iframe 降级形态
+- **凭证与跨域配置指南**（含 Cookie 类型的 CORS / SameSite 推荐配置）
 
 ### M5 — 生态与打磨
 - 形态 A 的 React 组件 + 声明式工具
+- 形态 A / B 接入指南
 - 凭证脱敏、审计日志、指标
 - 跨语言协议文档定稿 + 参考实现（Python）
 
@@ -735,9 +746,17 @@ ai-bridge/
 | 2 | 会话粒度 | **一次对话 = 一个 ConversationSession**；多页面、多标签、多浏览器默认共享同一会话；用户显式新建对话时才开新会话 |
 | 3 | 凭证类型 | **Bearer / Cookie / 自定义 header 三类均支持，框架仅透传**，不做刷新与持久化；后续可扩展 `CredentialProvider` |
 | 4 | 多站点隔离 | **按宿主 host/origin 划分 Site**，Site 为工具命名空间与数据隔离边界；工具名仅在 Site 内唯一 |
+| 5 | 页面跟随会话 | **跟随**。每个 (Site, User) 同时只有一个活动会话；任一页面新建对话，该用户所有页面广播切换 |
+| 6 | `read_page()` 粒度 | **每页一个**（页面级工具），同名时按 §4.5 消歧 |
+| 7 | Cookie 凭证的跨域限制 | **由接入方文档解决**，框架不做特殊处理 |
 
-## 15. 遗留的低优先级问题
+## 15. 交付文档清单（框架的一部分交付物）
 
-1. **会话内旧页面是否可跨会话保留**：同一用户在标签页 A 开启新对话时，标签页 B 仍留在旧会话还是跟随切换？当前设计：B 不跟随，需显式加入。
-2. **`read_page()` 是否计入工具表**：它会随每个页面注册（同名），还是作为会话级内置工具？当前设计：会话级内置工具，返回所有页面的快照。
-3. **凭证在浏览器侧的安全落地**：`cookie` 类型在跨域 iframe 场景下需宿主配合 CORS 与 `SameSite` 策略，需在接入文档中给出推荐配置。
+| 文档 | 内容 | 里程碑 |
+|---|---|---|
+| **接入指南（形态 A）** | React 声明式工具接入、参数 schema 写法、工具描述最佳实践 | M5 |
+| **接入指南（形态 B）** | `mountAi` 接入、`ai.declare` 命名元素、原子原语能力边界、快照语义 | M2 |
+| **接入指南（形态 C）** | `embed.js` 脚本引入、iframe 嵌入与降级、host-bridge 跨域通信 | M4 |
+| **凭证与跨域配置指南** | Bearer / Cookie / 自定义 header 三类的落地方式；**跨域 iframe 场景下宿主需配合的 CORS 与 `SameSite` 推荐配置**；反例（不应设置的 `Access-Control-Allow-Origin: *` + `credentials: include` 组合） | M4 |
+| **协议契约文档** | `protocol/` 下的 WS 消息表、MCP 映射、快照格式（面向第三方语言接入方） | M1 |
+| **Agent 侧开发指南** | 如何用 `AgentBridge` 把 MCP 工具接入自研 loop / LangChain / Dify 等 | M1 |
