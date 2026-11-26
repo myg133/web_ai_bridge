@@ -198,3 +198,33 @@ func TestChatRelayNoHandler(t *testing.T) {
 		t.Fatal("expected error when no handler registered")
 	}
 }
+
+func TestChatRelayCancelDoesNotWriteHistory(t *testing.T) {
+	hub, relay := newTestRelay(t)
+	sess := &core.ConversationSession{ID: "s1"}
+	hub.putSessionForTest(sess)
+
+	relay.SetHandler(&scriptedHandler{
+		delay: 50 * time.Millisecond,
+		events: []core.ChatEvent{
+			{Type: core.ChatEventDelta, Text: "半截"},
+			{Type: core.ChatEventDelta, Text: "回复"},
+			{Type: core.ChatEventDone, StopReason: core.StopEndTurn},
+		},
+	})
+
+	ctx, cancel := context.WithCancel(context.Background())
+	events, err := relay.Run(ctx, "s1", "x", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	<-events
+	cancel()
+	for range events {
+	}
+
+	got, _ := hub.Session("s1")
+	if len(got.History) != 0 {
+		t.Fatalf("cancelled turn must not pollute history, got %+v", got.History)
+	}
+}

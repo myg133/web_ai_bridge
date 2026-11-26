@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
 )
@@ -77,6 +78,20 @@ func (h *WSHandler) forwardChatEvent(c *conn, turnID string, ev core.ChatEvent) 
 		h.log.Warn("encode chat event failed", "err", err)
 		return
 	}
+	h.enqueueChat(c, raw)
+}
+
+// enqueueChat 向连接投递下行消息。
+//
+// 回合可能比页面活得久（用户关页签 / 刷新）：此时连接已被 close，
+// 它的 send 通道已关闭，直接投递会 panic 并带倒整个进程。
+// 这里把这种必然失败的投递收敛为一次日志。
+func (h *WSHandler) enqueueChat(c *conn, raw []byte) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			h.log.Debug("chat event dropped: connection closed", "err", fmt.Sprint(rec))
+		}
+	}()
 	if err := c.enqueue(raw); err != nil {
 		h.log.Debug("enqueue chat event failed", "err", err)
 	}
@@ -88,5 +103,5 @@ func (h *WSHandler) replyChatError(c *conn, turnID, message string) {
 	if err != nil {
 		return
 	}
-	_ = c.enqueue(raw)
+	h.enqueueChat(c, raw)
 }
