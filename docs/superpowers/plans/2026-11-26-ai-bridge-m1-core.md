@@ -1340,17 +1340,53 @@ import (
 	"time"
 )
 
+// fakeTransport 记录下发过的调用。内部加锁，因为 Send 由主 goroutine 调用，
+// 而测试的后台 goroutine 会读取 sent 来投递结果（需 -race 干净）。
 type fakeTransport struct {
+	mu   sync.Mutex
 	sent []InvokeRequest
 	fail bool
 }
 
 func (f *fakeTransport) Send(pageID string, req InvokeRequest) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.fail {
 		return errFakeTransport
 	}
 	f.sent = append(f.sent, req)
 	return nil
+}
+
+// last 返回已下发调用的副本。
+func (f *fakeTransport) last() (InvokeRequest, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.sent) == 0 {
+		return InvokeRequest{}, false
+	}
+	return f.sent[len(f.sent)-1], true
+}
+
+// count 返回已下发调用数。
+func (f *fakeTransport) count() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.sent)
+}
+
+// waitForSend 阻塞直到至少下发一次，返回该调用。
+func (f *fakeTransport) waitForSend(t *testing.T) InvokeRequest {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if req, ok := f.last(); ok {
+			return req
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("transport never sent a request")
+	return InvokeRequest{}
 }
 
 var errFakeTransport = &fakeError{"dispatch failed"}
@@ -1424,15 +1460,19 @@ func TestInvokePageToolDispatchesAndDelivers(t *testing.T) {
 	ex, reg, tr, _ := newTestExecutor(t)
 	_ = reg.RegisterPageTool("p1", &ToolSpec{Name: "x.y", Description: "d"})
 	go func() {
-		time.Sleep(5 * time.Millisecond)
-		ex.Deliver(tr.sent[0].InvokeID, OKResult(map[string]any{"v": 1}))
+		req := tr.waitForSend(t)
+		ex.Deliver(req.InvokeID, OKResult(map[string]any{"v": 1}))
 	}()
 	res := ex.Invoke(context.Background(), "s1", "x.y", json.RawMessage(`{}`), InvokeOptions{})
 	if !res.OK {
 		t.Fatalf("unexpected result: %+v", res)
 	}
-	if len(tr.sent) != 1 || tr.sent[0].PageID != "p1" || tr.sent[0].Name != "x.y" {
-		t.Fatalf("unexpected dispatch: %+v", tr.sent)
+	req, ok := tr.last()
+	if !ok || req.PageID != "p1" || req.Name != "x.y" {
+		t.Fatalf("unexpected dispatch: %+v", req)
+	}
+	if got := tr.count(); got != 1 {
+		t.Fatalf("expected 1 dispatch, got %d", got)
 	}
 }
 

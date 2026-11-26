@@ -56,6 +56,23 @@ cd go && go test ./... -cover
 cd js && pnpm install && pnpm -r test && pnpm -r typecheck
 ```
 
+### 数据竞争检测（`-race`）
+
+`-race` 需要 cgo。**Windows 上必须用 MinGW 的 gcc，不能用 MSYS2/Cygwin 的 gcc**
+（后者会报 `don't use the cygwin compiler to build native Windows programs`）。
+
+```bash
+export PATH="/d/msys64/mingw64/bin:$PATH"
+export CC=/d/msys64/mingw64/bin/gcc.exe
+cd go && CGO_ENABLED=1 go test ./... -race -count=5
+```
+
+验证 gcc 目标正确：
+
+```bash
+gcc -dumpmachine   # 期望 x86_64-w64-mingw32（而非 x86_64-pc-cygwin）
+```
+
 ## 启动服务
 
 ```bash
