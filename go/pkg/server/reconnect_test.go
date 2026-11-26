@@ -28,7 +28,7 @@ func TestReconnectDoesNotEvictNewConn(t *testing.T) {
 	// 第一次连接
 	c1 := dialWS(t, srv)
 	writeMsg(t, c1, map[string]any{
-		"type": "page.hello", "clientId": "same", "userToken": "u1",
+		"type": "page.hello", "clientId": "same", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	_ = readMsg(t, c1)
@@ -36,7 +36,7 @@ func TestReconnectDoesNotEvictNewConn(t *testing.T) {
 	// 同一 clientId 重连（模拟网络抖动后的重连）
 	c2 := dialWS(t, srv)
 	writeMsg(t, c2, map[string]any{
-		"type": "page.hello", "clientId": "same", "userToken": "u1",
+		"type": "page.hello", "clientId": "same", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	r2 := readMsg(t, c2)
@@ -92,7 +92,7 @@ func TestConnMetaConcurrentAccess(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)
@@ -142,7 +142,7 @@ func TestChatErrorSurvivesDeltaFlood(t *testing.T) {
 
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)
@@ -192,7 +192,7 @@ func TestDeltaDropIsCountedAndTerminalNeverDropped(t *testing.T) {
 
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)

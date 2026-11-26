@@ -20,6 +20,17 @@ type Config struct {
 	// RemoteChatURL 非空时，用跨进程形态（HTTP+SSE）替代 ChatHandler。
 	// 两者同时设置时 ChatHandler 优先。
 	RemoteChatURL string
+
+	// AllowedOrigins 是 WebSocket 握手的 Origin 白名单。
+	//
+	// 生产环境**必须**配置。为空时不校验任何 Origin —— 任意站点都能
+	// 连上来并以自报的 Site / UserID 加入会话，构成跨租户风险。
+	// 支持 coder/websocket 的模式语法（如 "acme.com"、"*.acme.com"）。
+	AllowedOrigins []string
+
+	// Assets 是 embed 形态（M4）的前端构建产物。
+	// 为空时不提供 /embed.js，接入方会收到 404 而不是空响应。
+	Assets Assets
 }
 
 // Server 组装所有 IO 组件。
@@ -53,13 +64,13 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 	hub.SetChatRelay(relay)
 
 	mux := http.NewServeMux()
-	mux.Handle("/ws", NewWSHandler(log, hub))
+	mux.Handle("/ws", NewWSHandlerWithOrigins(log, hub, cfg.AllowedOrigins))
 	mux.Handle("/mcp/", mcp)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	return &Server{
+	srv := &Server{
 		log:      log,
 		cfg:      cfg,
 		registry: reg,
@@ -68,6 +79,8 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 		relay:    relay,
 		mux:      mux,
 	}
+	srv.serveAssets(mux)
+	return srv
 }
 
 // ChatRelay 暴露对话中继，供同进程形态的宿主注入 handler。

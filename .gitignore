@@ -12,3 +12,6 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+
+# 构建产物（由 pnpm build 生成）
+js/packages/*/dist/

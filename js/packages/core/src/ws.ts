@@ -18,8 +18,19 @@ export interface AiClientOptions {
   clientId: string;
   /** 指定会话；为空则加入该用户当前活动会话。 */
   sessionId?: string;
+  /**
+   * 租户站点标识。
+   *
+   * 服务端仍以 HTTP Origin 为主判据（见设计 §5.3）；本字段用于
+   * 反向代理场景下 Origin 不可靠时的显式声明，作为参考值上行。
+   */
+  site?: string;
+  /** 用户标识（会话隔离用）。与 userToken 分离，不要把 token 塞这里。 */
+  userId?: string;
   userToken?: string;
   credentialType?: CredentialType;
+  /** credentialType === 'header' 时的自定义头。 */
+  credentialHeaders?: Record<string, string>;
   capabilities?: string[];
   page?: PageInfo;
   socketFactory?: SocketFactory;
@@ -61,6 +72,7 @@ export class AiClient {
 
   private readonly handlers: AiClientHandlers;
   private reregisterHooks: Array<() => void> = [];
+  private superseding = false;
   /** subscribers 是 onMessage 的订阅集合，供协议扩展（如 ChatClient）复用同一条连接。 */
   private readonly subscribers = new Set<(msg: OutboundMessage) => void>();
 
@@ -83,8 +95,11 @@ export class AiClient {
         type: MessageType.PageHello,
         clientId: this.opts.clientId,
         sessionId: this.opts.sessionId,
+        site: this.opts.site,
+        userId: this.opts.userId,
         userToken: this.opts.userToken,
         credentialType: this.opts.credentialType,
+        credentialHeaders: this.opts.credentialHeaders,
         capabilities: this.opts.capabilities ?? [],
         page: this.opts.page,
       });
@@ -114,6 +129,9 @@ export class AiClient {
     };
 
     socket.onclose = () => {
+      // 主动重连时旧 socket 已解除回调，这条分支不会被触发；
+      // 若仍被触发（例如底层实现强行回调），靠此判断避免重复建连。
+      if (this.socket !== socket) return;
       this.stopPing();
       this.handlers.onClose?.();
       if (!this.closed) this.scheduleReconnect();
@@ -139,6 +157,46 @@ export class AiClient {
   /** send 发送一条上行消息。 */
   send(msg: InboundMessage): void {
     this.socket?.send(JSON.stringify(msg));
+  }
+
+  /** setUserToken 更新凭证值（下次连接生效）。 */
+  setUserToken(token: string | undefined): void {
+    this.opts.userToken = token;
+  }
+
+  /** setCredentialType 更新凭证类型（下次连接生效）。 */
+  setCredentialType(type: CredentialType | undefined): void {
+    this.opts.credentialType = type;
+  }
+
+  /**
+   * reconnect 主动断开并立即重连。
+   *
+   * 用于凭证变更等需要重新握手（page.hello 携带 token）的场景。
+   * 与断线自动重连不同，这里不累加退避计数。
+   */
+  reconnect(): void {
+    if (this.closed) return;
+    this.stopPing();
+
+    // 先把旧连接摘干净再建新连接。
+    // 只调 socket.close() 是不够的：它的 onclose 是异步投递的，
+    // 届时会触发 scheduleReconnect() 再开一条，导致两条连接并存
+    // （流式文本因此重复渲染）。这里显式解除回调并标记为主动关闭。
+    const old = this.socket;
+    this.socket = null;
+    this.superseding = old !== null;
+    if (old) {
+      old.onopen = null;
+      old.onclose = null;
+      old.onerror = null;
+      old.onmessage = null;
+      old.close();
+    }
+    this.superseding = false;
+
+    this.attempt = 0;
+    this.connect();
   }
 
   /**

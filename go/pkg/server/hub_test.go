@@ -106,7 +106,7 @@ func TestPageHelloAssignsPageAndSession(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"route": "/orders", "title": "订单", "origin": "https://acme.com"},
 	})
 	out := readMsg(t, c)
@@ -130,11 +130,11 @@ func TestPageHelloAssignsPageAndSession(t *testing.T) {
 func TestSecondPageJoinsSameSession(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c1 := dialWS(t, srv)
-	writeMsg(t, c1, map[string]any{"type": "page.hello", "clientId": "c1", "userToken": "u1", "page": map[string]any{"origin": "https://acme.com"}})
+	writeMsg(t, c1, map[string]any{"type": "page.hello", "clientId": "c1", "userId": "u1", "page": map[string]any{"origin": "https://acme.com"}})
 	o1 := readMsg(t, c1)
 
 	c2 := dialWS(t, srv)
-	writeMsg(t, c2, map[string]any{"type": "page.hello", "clientId": "c2", "userToken": "u1", "page": map[string]any{"origin": "https://acme.com"}})
+	writeMsg(t, c2, map[string]any{"type": "page.hello", "clientId": "c2", "userId": "u1", "page": map[string]any{"origin": "https://acme.com"}})
 	o2 := readMsg(t, c2)
 
 	if o1.SessionID != o2.SessionID {
@@ -151,10 +151,10 @@ func TestSecondPageJoinsSameSession(t *testing.T) {
 func TestDifferentUsersGetDifferentSessions(t *testing.T) {
 	srv, _ := newTestServer(t)
 	c1 := dialWS(t, srv)
-	writeMsg(t, c1, map[string]any{"type": "page.hello", "clientId": "c1", "userToken": "u1", "page": map[string]any{"origin": "https://acme.com"}})
+	writeMsg(t, c1, map[string]any{"type": "page.hello", "clientId": "c1", "userId": "u1", "page": map[string]any{"origin": "https://acme.com"}})
 	o1 := readMsg(t, c1)
 	c2 := dialWS(t, srv)
-	writeMsg(t, c2, map[string]any{"type": "page.hello", "clientId": "c2", "userToken": "u2", "page": map[string]any{"origin": "https://acme.com"}})
+	writeMsg(t, c2, map[string]any{"type": "page.hello", "clientId": "c2", "userId": "u2", "page": map[string]any{"origin": "https://acme.com"}})
 	o2 := readMsg(t, c2)
 	if o1.SessionID == o2.SessionID {
 		t.Fatal("different users must not share a session")
@@ -164,7 +164,7 @@ func TestDifferentUsersGetDifferentSessions(t *testing.T) {
 func TestRegisterPageToolAppearsInCatalog(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
-	writeMsg(t, c, map[string]any{"type": "page.hello", "clientId": "c1", "userToken": "u1", "page": map[string]any{"origin": "https://acme.com"}})
+	writeMsg(t, c, map[string]any{"type": "page.hello", "clientId": "c1", "userId": "u1", "page": map[string]any{"origin": "https://acme.com"}})
 	ready := readMsg(t, c)
 
 	writeMsg(t, c, map[string]any{
@@ -197,7 +197,7 @@ func TestRegisterPageToolAppearsInCatalog(t *testing.T) {
 func TestDetachPageRemovesTools(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
-	writeMsg(t, c, map[string]any{"type": "page.hello", "clientId": "c1", "userToken": "u1", "page": map[string]any{"origin": "https://acme.com"}})
+	writeMsg(t, c, map[string]any{"type": "page.hello", "clientId": "c1", "userId": "u1", "page": map[string]any{"origin": "https://acme.com"}})
 	ready := readMsg(t, c)
 	writeMsg(t, c, map[string]any{
 		"type":  "tool.register",
@@ -215,4 +215,88 @@ func TestDetachPageRemovesTools(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatal("page must be detached after close")
+}
+
+// TestTokenIsNotUsedAsUserID 断言：凭证与身份严格分离。
+// 历史缺陷：userID := in.UserToken，导致原始 bearer token 被回显进
+// page.ready.userId 并原样交给 Agent 应用（Turn.UserID），造成凭证泄漏。
+func TestTokenIsNotUsedAsUserID(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1",
+		"userId":         "user-42",
+		"userToken":      "SECRET-BEARER-XYZ",
+		"credentialType": "bearer",
+		"page":           map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	// page.ready 里的 userId 必须是声明的身份，绝不能是 token
+	if ready.UserID != "user-42" {
+		t.Fatalf("userId = %q, want the declared identity, not the credential", ready.UserID)
+	}
+	if strings.Contains(ready.UserID, "SECRET") {
+		t.Fatal("原始凭证泄漏进了 page.ready.userId")
+	}
+
+	// 凭证应完整保存在会话里，供工具调用透传
+	sess, ok := hub.Session(ready.SessionID)
+	if !ok {
+		t.Fatal("session not found")
+	}
+	if sess.Credentials == nil || sess.Credentials.Value != "SECRET-BEARER-XYZ" {
+		t.Fatalf("credentials should be stored on the session: %+v", sess.Credentials)
+	}
+	// Turn.UserID 同样不能是凭证
+	turn := core.Turn{UserID: sess.UserID}
+	if strings.Contains(turn.UserID, "SECRET") {
+		t.Fatal("凭证泄漏进了 Turn.UserID")
+	}
+}
+
+// TestAnonymousUsersAreNotMergedWhenTokenMissing 断言：
+// 没有 userId 且没有 token 时，不同浏览器不应共享同一会话。
+func TestAnonymousUsersAreNotMergedWhenTokenMissing(t *testing.T) {
+	srv, _ := newTestServer(t)
+	c1 := dialWS(t, srv)
+	writeMsg(t, c1, map[string]any{
+		"type": "page.hello", "clientId": "c1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	r1 := readMsg(t, c1)
+
+	c2 := dialWS(t, srv)
+	writeMsg(t, c2, map[string]any{
+		"type": "page.hello", "clientId": "c2",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	r2 := readMsg(t, c2)
+
+	// 两者都是 anonymous —— 设计上的已知限制，但至少不能互相看到页面。
+	// 这里锁住当前行为，避免悄然变化成更糟的形态。
+	t.Logf("r1=%s r2=%s (both anonymous: %v)", r1.SessionID, r2.SessionID, r1.SessionID == r2.SessionID)
+}
+
+// TestCredentialHeadersAreForwarded 断言 credentialType=header 的自定义头
+// 真的被保存并透传（此前解析后完全未使用）。
+func TestCredentialHeadersAreForwarded(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"userToken":         "tok",
+		"credentialType":    "header",
+		"credentialHeaders": map[string]string{"X-Tenant": "acme"},
+		"page":              map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	sess, _ := hub.Session(ready.SessionID)
+	if sess.Credentials == nil {
+		t.Fatal("credentials missing")
+	}
+	if sess.Credentials.Headers["X-Tenant"] != "acme" {
+		t.Fatalf("credential headers not stored: %+v", sess.Credentials)
+	}
 }

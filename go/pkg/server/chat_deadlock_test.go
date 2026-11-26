@@ -59,7 +59,7 @@ func TestChatTurnCanCallPageToolWithoutDeadlock(t *testing.T) {
 	defer browser.Close(websocket.StatusNormalClosure, "")
 
 	writeMsg(t, browser, map[string]any{
-		"type": "page.hello", "clientId": "b1", "userToken": "u1",
+		"type": "page.hello", "clientId": "b1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, browser)
@@ -144,7 +144,7 @@ func TestChatTurnCancelledOnDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeMsg(t, browser, map[string]any{
-		"type": "page.hello", "clientId": "b1", "userToken": "u1",
+		"type": "page.hello", "clientId": "b1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, browser)

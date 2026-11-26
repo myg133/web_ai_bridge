@@ -16,7 +16,7 @@ func TestEnqueueAfterCloseReturnsError(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)
@@ -53,14 +53,14 @@ func TestConversationBroadcastSurvivesClosedConn(t *testing.T) {
 
 	c1 := dialWS(t, srv)
 	writeMsg(t, c1, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c1)
 
 	c2 := dialWS(t, srv)
 	writeMsg(t, c2, map[string]any{
-		"type": "page.hello", "clientId": "c2", "userToken": "u1",
+		"type": "page.hello", "clientId": "c2", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c2)

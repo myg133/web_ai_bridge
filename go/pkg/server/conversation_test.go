@@ -15,14 +15,14 @@ func TestNewConversationSwitchesAllPages(t *testing.T) {
 	// 两个页面，同一用户
 	c1 := dialWS(t, srv)
 	writeMsg(t, c1, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com", "title": "页面A"},
 	})
 	r1 := readMsg(t, c1)
 
 	c2 := dialWS(t, srv)
 	writeMsg(t, c2, map[string]any{
-		"type": "page.hello", "clientId": "c2", "userToken": "u1",
+		"type": "page.hello", "clientId": "c2", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com", "title": "页面B"},
 	})
 	r2 := readMsg(t, c2)
@@ -57,7 +57,7 @@ func TestNewConversationOnlyAffectsSameUser(t *testing.T) {
 
 	c1 := dialWS(t, srv)
 	writeMsg(t, c1, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	r1 := readMsg(t, c1)
@@ -65,7 +65,7 @@ func TestNewConversationOnlyAffectsSameUser(t *testing.T) {
 
 	c2 := dialWS(t, srv)
 	writeMsg(t, c2, map[string]any{
-		"type": "page.hello", "clientId": "c2", "userToken": "u2",
+		"type": "page.hello", "clientId": "c2", "userId": "u2",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	r2 := readMsg(t, c2)
@@ -168,7 +168,7 @@ func TestDetachPageClearsActiveWhenNoPagesLeft(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, c)

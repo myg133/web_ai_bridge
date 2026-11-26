@@ -68,7 +68,7 @@ func TestChatEndToEndWithToolCall(t *testing.T) {
 	defer browser.Close(websocket.StatusNormalClosure, "")
 
 	writeMsg(t, browser, map[string]any{
-		"type": "page.hello", "clientId": "b1", "userToken": "u1",
+		"type": "page.hello", "clientId": "b1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com", "title": "订单详情"},
 	})
 	ready := readMsg(t, browser)
