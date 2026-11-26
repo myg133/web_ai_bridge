@@ -12,8 +12,6 @@ import (
 // ChatRelay 编排对话回合：把用户消息交给 ChatHandler，把事件流转成 WS 消息。
 //
 // 会话历史由 Relay 追加到 ConversationSession.History —— 框架是唯一权威。
-//
-// M1/M2 阶段 Handler 未注入，Run 会返回错误。M3 实现完整逻辑。
 type ChatRelay struct {
 	log *slog.Logger
 	hub *Hub
@@ -41,14 +39,102 @@ func (r *ChatRelay) Handler() core.ChatHandler {
 	return r.handler
 }
 
-// Run 执行一个回合。完整实现见 M3 计划。
+// currentHandler 是 Handler 的内部别名。
+func (r *ChatRelay) currentHandler() core.ChatHandler { return r.Handler() }
+
+// Run 执行一个回合，返回事件流。事件流在回合结束时关闭。
+//
+// 调用方负责把事件转发给浏览器。返回的 error 仅表示「回合无法开始」，
+// 回合开始后的错误以 ChatEventError 形式出现在流里。
 func (r *ChatRelay) Run(ctx context.Context, sessionID, text string, attachments []AttachmentWire) (<-chan core.ChatEvent, error) {
-	if _, ok := r.hub.Session(sessionID); !ok {
+	sess, ok := r.hub.Session(sessionID)
+	if !ok {
 		return nil, errors.New("unknown session: " + sessionID)
 	}
-	if r.Handler() == nil {
+	h := r.currentHandler()
+	if h == nil {
 		return nil, errors.New("no chat handler registered")
 	}
-	// M3 填充：调用 handler、pump 事件流、写历史
-	return nil, errors.New("chat relay not implemented yet (M3)")
+
+	// 构造 Turn：历史 + 本轮用户消息
+	history := sess.HistorySnapshot()
+	history = append(history, core.Message{Role: "user", Content: text})
+
+	turn := core.Turn{
+		SessionID: sessionID,
+		SiteID:    sess.SiteID,
+		UserID:    sess.UserID,
+		Text:      text,
+		History:   history,
+		Tools:     r.hub.VisibleTools(sessionID),
+		Pages:     r.hub.PageBriefs(sessionID),
+	}
+
+	inner, err := h.Handle(ctx, turn)
+	if err != nil {
+		return nil, err
+	}
+
+	out := make(chan core.ChatEvent, 16)
+	go r.pump(ctx, sess, text, inner, out)
+	return out, nil
+}
+
+// pump 消费 handler 的事件流，累积助手文本并写入会话历史。
+func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, userText string, inner <-chan core.ChatEvent, out chan<- core.ChatEvent) {
+	defer close(out)
+
+	var assistantText []byte
+	stopReason := core.StopEndTurn
+	completed := false
+
+	defer func() {
+		// 无论正常结束还是取消，都把本轮对话写入历史（被取消的回合由 Hub 丢弃）
+		r.hub.appendTurn(sess.ID, userText, string(assistantText), completed, stopReason)
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			stopReason = core.StopCancelled
+			r.emit(ctx, out, core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopCancelled})
+			return
+		case ev, ok := <-inner:
+			if !ok {
+				completed = true
+				r.emit(ctx, out, core.ChatEvent{Type: core.ChatEventDone, StopReason: stopReason})
+				return
+			}
+			switch ev.Type {
+			case core.ChatEventDelta:
+				assistantText = append(assistantText, ev.Text...)
+				if !r.emit(ctx, out, ev) {
+					return
+				}
+			case core.ChatEventDone:
+				completed = true
+				stopReason = ev.StopReason
+				r.emit(ctx, out, ev)
+				return
+			case core.ChatEventError:
+				stopReason = core.StopError
+				r.emit(ctx, out, ev)
+				return
+			default:
+				if !r.emit(ctx, out, ev) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// emit 投递一个事件。返回 false 表示下游已关闭或上下文已取消，应停止。
+func (r *ChatRelay) emit(ctx context.Context, out chan<- core.ChatEvent, ev core.ChatEvent) bool {
+	select {
+	case out <- ev:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
