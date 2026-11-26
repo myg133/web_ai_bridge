@@ -3032,10 +3032,11 @@ func TestToMCPResultMapping(t *testing.T) {
 }
 ```
 
-> 辅助函数 `sessionWithToolViaWS` 放在 `hub_test.go` 中，**在同一条连接上完成 hello + register**，避免工具注册到另一个页面导致名称带 `@pageN` 后缀：
+> 辅助函数 `sessionWithToolViaWS` / `sessionOnlyViaWS` / `waitForTool` 放在 `mcp_test.go` 中，
+> **在同一条连接上完成 hello + register**，避免工具注册到另一个页面导致名称带 `@pageN` 后缀：
 
 ```go
-// sessionWithToolViaWS 建立一条浏览器连接，注册工具，返回所属会话 ID。
+// sessionWithToolViaWS 建立一条浏览器连接，在本页面注册一个工具，返回所属会话 ID。
 func sessionWithToolViaWS(t *testing.T, srv *httptest.Server, clientID, userToken string, tool map[string]any) string {
 	t.Helper()
 	c := dialWS(t, srv)
@@ -3045,8 +3046,6 @@ func sessionWithToolViaWS(t *testing.T, srv *httptest.Server, clientID, userToke
 	})
 	out := readMsg(t, c)
 	writeMsg(t, c, map[string]any{"type": "tool.register", "tools": []map[string]any{tool}})
-	time.Sleep(50 * time.Millisecond)
-	t.Cleanup(func() { _ = c.Close(websocket.StatusNormalClosure, "") })
 	return out.SessionID
 }
 
@@ -3059,12 +3058,28 @@ func sessionOnlyViaWS(t *testing.T, srv *httptest.Server, clientID, userToken st
 		"page": map[string]any{"origin": "https://acme.com", "title": "订单"},
 	})
 	out := readMsg(t, c)
-	t.Cleanup(func() { _ = c.Close(websocket.StatusNormalClosure, "") })
 	return out.SessionID
+}
+
+// waitForTool 轮询直到链表里出现指定工具。
+func waitForTool(t *testing.T, hub *Hub, sessionID, toolName string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if sess, ok := hub.Session(sessionID); ok {
+			for _, et := range hub.Catalog().Expose(sess) {
+				if et.ToolName == toolName {
+					return
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("tool %q never appeared in session %s", toolName, sessionID)
 }
 ```
 
-对应地，`TestMCPToolsListIncludesPageTools` 使用 `sessionWithToolViaWS`，断言工具名为 `order.submit`（同一页面内唯一，不会带后缀）。
+对应地，`TestMCPToolsListIncludesPageTools` 使用 `sessionWithToolViaWS` + `waitForTool`，断言工具名为 `order.submit`（同一页面内唯一，不会带后缀）。
 
 - [ ] **Step 4: 运行测试**
 
