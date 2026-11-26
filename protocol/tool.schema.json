@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-bridge.dev/protocol/tool.schema.json",
+  "title": "AI-Bridge Tool Contract",
+  "definitions": {
+    "Scope": {
+      "type": "string",
+      "enum": ["server", "page"]
+    },
+    "Annotations": {
+      "type": "object",
+      "properties": {
+        "readOnlyHint": { "type": "boolean" },
+        "destructiveHint": { "type": "boolean" },
+        "idempotentHint": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "ToolSpec": {
+      "type": "object",
+      "required": ["name", "description", "scope", "inputSchema"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-zA-Z0-9_.\\-]+$" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "scope": { "$ref": "#/definitions/Scope" },
+        "inputSchema": { "type": "object" },
+        "annotations": { "$ref": "#/definitions/Annotations" },
+        "timeoutMs": { "type": "integer", "minimum": 0 }
+      },
+      "additionalProperties": false
+    },
+    "ToolError": {
+      "type": "object",
+      "required": ["code", "message", "retriable"],
+      "properties": {
+        "code": { "type": "string" },
+        "message": { "type": "string" },
+        "retriable": { "type": "boolean" }
+      },
+      "additionalProperties": false
+    },
+    "UIPayload": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": { "type": "string", "enum": ["form", "confirm", "table", "text"] },
+        "payload": {}
+      },
+      "additionalProperties": false
+    },
+    "ToolResult": {
+      "type": "object",
+      "required": ["ok"],
+      "properties": {
+        "ok": { "type": "boolean" },
+        "data": {},
+        "error": { "$ref": "#/definitions/ToolError" },
+        "ui": { "$ref": "#/definitions/UIPayload" }
+      },
+      "additionalProperties": false
+    }
+  }
+}
