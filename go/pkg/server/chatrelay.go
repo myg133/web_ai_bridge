@@ -89,7 +89,6 @@ func (r *ChatRelay) Run(ctx context.Context, sessionID, text string, attachments
 }
 
 // pump 消费 handler 的事件流，累积助手文本并写入会话历史。
-// pump 消费 handler 的事件流，累积助手文本并写入会话历史。
 //
 // 不变式：
 //   - 无论因何退出，out 上**恰好**投递一个终态事件（Done 或 Error）；
@@ -135,7 +134,15 @@ func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, us
 			return
 		case ev, ok := <-inner:
 			if !ok {
-				// handler 正常关闭通道：这是一次完整回合
+				// handler 关闭了通道。这不一定是「正常完成」：
+				// 按 ChatHandler 约定，handler 在 ctx 取消时也会关闭通道。
+				// 若此时 ctx 已取消，必须按取消处理 —— 否则取消的回合会被
+				// 当成完整回合写进历史（实测 46/400 轮）。
+				if ctx.Err() != nil {
+					stopReason = core.StopCancelled
+					sendTerminal(core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopCancelled})
+					return
+				}
 				completed = true
 				sendTerminal(core.ChatEvent{Type: core.ChatEventDone, StopReason: stopReason})
 				return
@@ -144,13 +151,8 @@ func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, us
 			case core.ChatEventDelta:
 				assistantText = append(assistantText, ev.Text...)
 				if !r.emit(ctx, out, ev) {
-					// 投递失败有两种可能：ctx 被取消，或下游已关闭。
-					// 两者都不是完整回合 —— 不能当成正常结束写历史。
-					if ctx.Err() != nil {
-						stopReason = core.StopCancelled
-					} else {
-						stopReason = core.StopCancelled
-					}
+					// 投递失败：ctx 被取消或下游已关闭。两者都不是完整回合。
+					stopReason = core.StopCancelled
 					return // defer 会补终态事件
 				}
 			case core.ChatEventDone:

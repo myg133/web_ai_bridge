@@ -38,6 +38,7 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	c := &conn{
 		ws:           ws,
 		send:         make(chan []byte, 64),
+		terminal:     make(chan []byte, 16),
 		fallbackSite: core.NormalizeOrigin(r.Host),
 	}
 	ctx := r.Context()
@@ -72,24 +73,57 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *WSHandler) writeLoop(ctx context.Context, ws *websocket.Conn, c *conn) {
 	ticker := time.NewTicker(pingPeriod)
 	defer ticker.Stop()
+
+	write := func(raw []byte) bool {
+		wctx, cancel := context.WithTimeout(ctx, writeWait)
+		err := ws.Write(wctx, websocket.MessageText, raw)
+		cancel()
+		return err == nil
+	}
+
 	for {
-		var raw []byte
+		// 单次 select 同时监听三类来源。
+		//
+		// 不能写成「先非阻塞查 terminal、再阻塞等 send」的两段式：
+		// 段二阻塞时 terminal 到达无人唤醒，终态消息会永远卡在队列里
+		// （实测回合已结束但客户端收不到 chat.done）。
+		//
+		// 因此这里用一次 select，并在命中 terminal 时先排干已排队的 delta，
+		// 保证「所有 delta → done」的顺序。
 		select {
 		case <-ctx.Done():
 			return
+		case payload := <-c.terminal:
+			// 排干已排队的 delta，保持顺序
+		drain:
+			for {
+				select {
+				case d, ok := <-c.send:
+					if !ok {
+						return
+					}
+					if !write(d) {
+						return
+					}
+				default:
+					break drain
+				}
+			}
+			if !write(payload) {
+				return
+			}
 		case payload, ok := <-c.send:
 			if !ok {
 				return
 			}
-			raw = payload
+			if !write(payload) {
+				return
+			}
 		case <-ticker.C:
-			raw, _ = EncodeOutbound(Outbound{Type: MsgPing, Ts: time.Now().UnixMilli()})
-		}
-		wctx, cancel := context.WithTimeout(ctx, writeWait)
-		err := ws.Write(wctx, websocket.MessageText, raw)
-		cancel()
-		if err != nil {
-			return
+			raw, _ := EncodeOutbound(Outbound{Type: MsgPing, Ts: time.Now().UnixMilli()})
+			if !write(raw) {
+				return
+			}
 		}
 	}
 }

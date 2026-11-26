@@ -29,6 +29,11 @@ export interface AiClientOptions {
   reconnectMaxMs?: number;
   /** 心跳间隔（毫秒），默认 20000。 */
   pingIntervalMs?: number;
+  /**
+   * 重连成功后要重发的消息（因为服务端会分配新的 pageId、工具表被重置）。
+   * mountAi 会把 tool.register 帧注册到这里。
+   */
+  reregister?: () => void;
 }
 
 export interface AiClientHandlers {
@@ -88,6 +93,8 @@ export class AiClient {
         page: this.opts.page,
       });
       this.startPing();
+      // 重连后服务端已重置该页面的工具表，必须重新注册。
+      this.opts.reregister?.();
     };
 
     socket.onmessage = (ev) => {
@@ -148,6 +155,11 @@ export class AiClient {
     return () => {
       this.subscribers.delete(fn);
     };
+  }
+
+  /** setReregister 注册重连后的重新注册回调（可后置设置）。 */
+  setReregister(fn: (() => void) | undefined): void {
+    this.opts.reregister = fn;
   }
 
   /**

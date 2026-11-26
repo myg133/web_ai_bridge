@@ -76,12 +76,17 @@ func TestChatCancelStopsTurn(t *testing.T) {
 	readMsg(t, c)
 
 	writeMsg(t, c, map[string]any{"type": "chat.message", "text": "x"})
-	first := readMsg(t, c)
-	for first.Type != MsgChatDelta {
-		first = readMsg(t, c)
+
+	// 等到第一个 delta，拿到 turnId
+	var turnID string
+	for turnID == "" {
+		out := readMsg(t, c)
+		if out.Type == MsgChatDelta {
+			turnID = out.TurnID
+		}
 	}
 
-	writeMsg(t, c, map[string]any{"type": "chat.cancel", "turnId": first.TurnID})
+	writeMsg(t, c, map[string]any{"type": "chat.cancel", "turnId": turnID})
 
 	deadline := time.After(3 * time.Second)
 	for {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
@@ -55,11 +54,22 @@ type conn struct {
 	// fallbackSite 是当页面未声明 origin 时使用的站点标识（取自请求 Host）。
 	fallbackSite string
 	ws           *websocket.Conn
-	send         chan []byte
-	closeOnce    sync.Once
-	// closed 标记连接是否已关闭。用 atomic 而非仅依赖 channel 状态，
-	// 因为仅凭 select-default 无法区分「队列满」与「已关闭」。
-	closed atomic.Bool
+	// sendMu 同时保护 send 的发送与关闭。
+	//
+	// 不能只用 atomic 标志 + close(chan)：检查标志与向 channel 发送之间
+	// 存在 TOCTOU 窗口，close 插入其中就会 panic 并带倒进程（实测可达
+	// 95/50000 次）。发送与关闭必须串行化在同一把锁下。
+	sendMu sync.Mutex
+	send   chan []byte
+	closed bool
+	// terminal 是终态消息（chat.done / chat.error）的专用通道。
+	//
+	// chat.delta 是洪水流量，队列满时可丢弃；但 chat.done / chat.error
+	// 一旦丢失，前端会永远等下去（只能靠 ping 超时才发现）。
+	// 因此终态消息走独立缓冲，容量小但优先写。
+	terminal    chan []byte
+	onClose     map[int]func()
+	nextWatchID int
 }
 
 // NewHub 创建 Hub。
@@ -372,9 +382,11 @@ func (h *Hub) touchPage(pageID string) {
 //
 // 对已关闭或队列已满的连接返回 error，而**不会 panic**。
 // 回合与广播都可能比页面活得久，向已关闭的 channel 发送会直接带倒进程，
-// 因此这里必须做幂等的关闭检查。
+// 因此发送与关闭必须串行化在同一把锁下（见 sendMu 的注释）。
 func (c *conn) enqueue(raw []byte) error {
-	if c.closed.Load() {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed {
 		return fmt.Errorf("connection %s already closed", c.clientID)
 	}
 	select {
@@ -385,12 +397,73 @@ func (c *conn) enqueue(raw []byte) error {
 	}
 }
 
+// watchClose 在连接关闭时调用 fn，返回注销该回调的函数。
+//
+// 用于让对话回合随页面断开而取消，避免用户关掉页签后 Agent 继续运行。
+// 返回的 stop 必须被调用（通常 defer），否则已结束回合的回调会堆积在连接上。
+func (c *conn) watchClose(fn func()) (stop func()) {
+	c.sendMu.Lock()
+	if c.closed {
+		c.sendMu.Unlock()
+		fn()
+		return func() {}
+	}
+	if c.onClose == nil {
+		c.onClose = map[int]func(){}
+	}
+	id := c.nextWatchID
+	c.nextWatchID++
+	c.onClose[id] = fn
+	c.sendMu.Unlock()
+
+	return func() {
+		c.sendMu.Lock()
+		delete(c.onClose, id)
+		c.sendMu.Unlock()
+	}
+}
+
+// enqueueTerminal 投递一条终态消息（chat.done / chat.error）。
+//
+// 与 enqueue 不同，终态消息不参与 delta 的队列竞争：写循环会优先取出它。
+// 若缓冲也满（极端情况），仍返回 error，但不会阻塞调用方。
+func (c *conn) enqueueTerminal(raw []byte) error {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	if c.closed {
+		return fmt.Errorf("connection %s already closed", c.clientID)
+	}
+	select {
+	case c.terminal <- raw:
+		return nil
+	default:
+		return fmt.Errorf("terminal queue full for client %s", c.clientID)
+	}
+}
+
+// close 关闭连接。幂等，可被多 goroutine 并发调用。
 func (c *conn) close() {
-	c.closeOnce.Do(func() {
-		c.closed.Store(true)
-		close(c.send)
-		_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
-	})
+	c.sendMu.Lock()
+	if c.closed {
+		c.sendMu.Unlock()
+		return
+	}
+	c.closed = true
+	close(c.send)
+	// terminal 不关闭：写循环靠 closed 标志与 send 关闭退出，
+	// 关闭 terminal 会让写循环的 select 命中已关闭通道而误判。
+	callbacks := c.onClose
+	c.onClose = nil
+	ws := c.ws
+	c.sendMu.Unlock()
+
+	for _, fn := range callbacks {
+		fn()
+	}
+
+	if ws != nil {
+		_ = ws.Close(websocket.StatusNormalClosure, "bye")
+	}
 }
 
 func removeString(list []string, v string) []string {

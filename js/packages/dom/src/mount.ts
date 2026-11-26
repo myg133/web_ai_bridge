@@ -217,6 +217,13 @@ export function mountAi(opts: MountOptions): MountedAi {
 
   // 服务端主动要求刷新时重新扫描并上报
   opts.client.onSnapshotRequest(() => rescan());
+  // 重连后服务端已重置工具表，必须重新扫描并注册
+  opts.client.setReregister(() => {
+    scan();
+    reportSnapshot();
+    registerAll();
+    opts.host.syncTools();
+  });
 
   return {
     sync() {

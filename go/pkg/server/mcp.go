@@ -42,14 +42,40 @@ type rpcResponse struct {
 }
 
 // mcpStream 是一条与某个会话绑定的 SSE 通知通道。
+//
+// 与 conn 同理：发送与关闭必须串行化，否则向已关闭 channel 发送会 panic
+// 并带倒进程（实测 164/20000 次）。这里没有写队列，满即丢弃是预期行为。
 type mcpStream struct {
 	sessionID string
+	mu        sync.Mutex
 	ch        chan []byte
-	closeOnce sync.Once
+	closed    bool
+}
+
+// trySend 尝试投递一条通知。通道满或已关闭时返回 false（丢弃通知）。
+func (s *mcpStream) trySend(payload []byte) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return false
+	}
+	select {
+	case s.ch <- payload:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *mcpStream) close() {
-	s.closeOnce.Do(func() { close(s.ch) })
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	s.closed = true
+	close(s.ch)
+	s.mu.Unlock()
 }
 
 // MCPHandler 提供 /mcp/{sessionId} 端点。
@@ -79,10 +105,7 @@ func (h *MCPHandler) NotifyToolSetChanged(sessionID string) {
 		"jsonrpc": rpcVersion,
 		"method":  "notifications/tools/list_changed",
 	})
-	select {
-	case st.ch <- []byte(payload):
-	default:
-	}
+	st.trySend([]byte(payload))
 }
 
 // ServeHTTP 处理 MCP 请求。路径形如 /mcp/{sessionId}。

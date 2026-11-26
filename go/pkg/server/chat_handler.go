@@ -31,26 +31,41 @@ func (h *WSHandler) startChatTurn(c *conn, in *Inbound) {
 		return
 	}
 
-	turnID := core.NewID()
-	ctx, cancel := context.WithCancel(context.Background())
+	// 在开始时刻快照 sessionID / pageID。
+	// c.sessionID 会因 conversation.new 中途改变，退出时再读会导致
+	// chatState 里按旧会话登记的条目永远不被清理（该会话此后永久 "in progress"）。
+	sessionID := c.sessionID
+	pageID := c.pageID
 
-	if !h.hub.turns.begin(turnID, c.sessionID, c.pageID, cancel) {
+	turnID := core.NewID()
+
+	// ctx 必须与「回合被取消」和「连接断开」两者联动：
+	// 用户关掉页签后 Agent 应停止烧 token，而不是继续跑。
+	ctx, cancel := context.WithCancel(context.Background())
+	stopWatch := c.watchClose(cancel)
+
+	if !h.hub.turns.begin(turnID, sessionID, pageID, cancel) {
 		cancel()
+		stopWatch()
 		h.replyChatError(c, turnID, "another turn is in progress for this conversation")
 		return
 	}
 
-	events, err := relay.Run(ctx, c.sessionID, in.Text, in.Attachments)
-	if err != nil {
-		cancel()
-		h.hub.turns.end(turnID, c.sessionID)
-		h.replyChatError(c, turnID, err.Error())
-		return
-	}
-
+	// 必须在 goroutine 里跑 handler：
+	// handler 内部很可能同步调用 agent.Client.CallTool，而工具执行结果
+	// 需要 WS 读循环投递 tool.result。若在读循环里同步调用，就会死锁。
 	go func() {
+		// 注销必须放在回合结束时：若在 startChatTurn 返回时就注销，
+		// 回合跑在 goroutine 里，连接关闭将再也无法取消它。
+		defer stopWatch()
 		defer cancel()
-		defer h.hub.turns.end(turnID, c.sessionID)
+		defer h.hub.turns.end(turnID, sessionID)
+
+		events, err := relay.Run(ctx, sessionID, in.Text, in.Attachments)
+		if err != nil {
+			h.replyChatError(c, turnID, err.Error())
+			return
+		}
 		for ev := range events {
 			h.forwardChatEvent(c, turnID, ev)
 		}
@@ -77,6 +92,13 @@ func (h *WSHandler) forwardChatEvent(c *conn, turnID string, ev core.ChatEvent) 
 	raw, err := EncodeOutbound(out)
 	if err != nil {
 		h.log.Warn("encode chat event failed", "err", err)
+		return
+	}
+	// 终态消息走专用通道，避免被 delta 洪峰挤掉
+	if ev.Type == core.ChatEventDone || ev.Type == core.ChatEventError {
+		if err := c.enqueueTerminal(raw); err != nil {
+			h.log.Warn("terminal chat event dropped", "type", out.Type, "err", err)
+		}
 		return
 	}
 	h.enqueueChat(c, raw)

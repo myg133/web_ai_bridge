@@ -16,6 +16,7 @@ class FakeSocket implements WebSocketLike {
   all(type: string): any[] {
     return this.sent.map((s) => JSON.parse(s)).filter((m) => m.type === type);
   }
+  drop(): void { this.onclose?.({}); }
 }
 
 function setup(html: string) {
@@ -38,6 +39,7 @@ describe('mountAi', () => {
     socket.open();
     ai.sync();
 
+
     const reg = socket.all('tool.register').at(-1);
     const names = reg.tools.map((t: any) => t.name).sort();
     expect(names).toEqual(['click', 'fill', 'read', 'read_page', 'scroll', 'select']);
@@ -52,6 +54,7 @@ describe('mountAi', () => {
     client.connect();
     socket.open();
     ai.sync();
+
 
     const snap = ai.currentSnapshot();
     expect(snap.elements).toHaveLength(2);
@@ -72,6 +75,7 @@ describe('mountAi', () => {
     socket.open();
     ai.sync();
 
+
     const reg = socket.all('tool.register').at(-1);
     const names = reg.tools.map((t: any) => t.name);
     expect(names).toContain('order.submit');
@@ -90,6 +94,7 @@ describe('mountAi 快照上报与观察', () => {
     socket.open();
     ai.sync();
 
+
     const ups = socket.all('snapshot.update');
     expect(ups.length).toBeGreaterThanOrEqual(1);
     const snap = ups.at(-1).snapshot;
@@ -104,6 +109,7 @@ describe('mountAi 快照上报与观察', () => {
     client.connect();
     socket.open();
     ai.sync();
+
     expect(socket.all('snapshot.update')).toHaveLength(0);
   });
 
@@ -118,6 +124,7 @@ describe('mountAi 快照上报与观察', () => {
     client.connect();
     socket.open();
     ai.sync();
+
 
     const before = socket.all('snapshot.update').length;
 
@@ -140,6 +147,7 @@ describe('mountAi 快照上报与观察', () => {
     client.connect();
     socket.open();
     ai.sync();
+
     const before = socket.all('snapshot.update').length;
 
     const btn = document.createElement('button');
@@ -157,6 +165,7 @@ describe('mountAi 快照上报与观察', () => {
     client.connect();
     socket.open();
     ai.sync();
+
     ai.dispose();
 
     const before = socket.all('snapshot.update').length;
@@ -166,5 +175,46 @@ describe('mountAi 快照上报与观察', () => {
     await new Promise((r) => setTimeout(r, 60));
 
     expect(socket.all('snapshot.update').length).toBe(before);
+  });
+});
+
+describe('重连后重新注册', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('重连时重新注册工具与快照', async () => {
+    const sockets: FakeSocket[] = [];
+    let client!: AiClient;
+    const factory = () => {
+      const s = new FakeSocket();
+      sockets.push(s);
+      return s;
+    };
+    client = new AiClient({ url: 'ws://x/ws', clientId: 'c1', socketFactory: factory });
+    const host = new ToolHost({ client });
+    const ai = mountAi({ client, host, root: document.body });
+    host.start();
+    client.connect();
+    sockets[0]!.open();
+    ai.sync();
+
+
+
+
+    // 断线 -> 退避重连建立新 socket
+    sockets[0]!.drop();
+    await new Promise((r) => setTimeout(r, 1100));
+
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+    const newSocket = sockets.at(-1)!;
+    newSocket.open();
+
+    const frames = newSocket.all('tool.register');
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+    const names = frames.at(-1).tools.map((t: any) => t.name);
+    expect(names).toContain('read_page');
+    expect(newSocket.all('snapshot.update').length).toBeGreaterThanOrEqual(1);
+    ai.dispose();
   });
 });
