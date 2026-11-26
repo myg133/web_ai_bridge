@@ -5,12 +5,13 @@ package server
 // 快照存入 Hub 的 snapshotStore，并把页面标记为会话内活跃页。
 // rev 单调递增，旧快照会被丢弃。
 func (h *WSHandler) handleSnapshotUpdate(c *conn, in *Inbound) bool {
-	if c.pageID == "" {
+	_, pageID, _, _ := c.meta()
+	if pageID == "" {
 		return true
 	}
 	if in.Snapshot != nil {
-		h.hub.snapshots.put(c.pageID, in.Snapshot)
+		h.hub.snapshots.put(pageID, in.Snapshot)
 	}
-	h.hub.touchPage(c.pageID)
+	h.hub.touchPage(pageID)
 	return true
 }

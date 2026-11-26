@@ -29,11 +29,6 @@ export interface AiClientOptions {
   reconnectMaxMs?: number;
   /** 心跳间隔（毫秒），默认 20000。 */
   pingIntervalMs?: number;
-  /**
-   * 重连成功后要重发的消息（因为服务端会分配新的 pageId、工具表被重置）。
-   * mountAi 会把 tool.register 帧注册到这里。
-   */
-  reregister?: () => void;
 }
 
 export interface AiClientHandlers {
@@ -65,6 +60,7 @@ export class AiClient {
   onInvoke?: (msg: OutboundMessage) => void | Promise<void>;
 
   private readonly handlers: AiClientHandlers;
+  private reregisterHooks: Array<() => void> = [];
   /** subscribers 是 onMessage 的订阅集合，供协议扩展（如 ChatClient）复用同一条连接。 */
   private readonly subscribers = new Set<(msg: OutboundMessage) => void>();
 
@@ -94,7 +90,7 @@ export class AiClient {
       });
       this.startPing();
       // 重连后服务端已重置该页面的工具表，必须重新注册。
-      this.opts.reregister?.();
+      for (const hook of this.reregisterHooks) hook();
     };
 
     socket.onmessage = (ev) => {
@@ -157,9 +153,18 @@ export class AiClient {
     };
   }
 
-  /** setReregister 注册重连后的重新注册回调（可后置设置）。 */
+  /**
+   * setReregister 注册重连后的回调。
+   *
+   * 多个模块可能都需要在重连后做事（ToolHost 要重发 tool.register，
+   * 网页挂载层还要重扫 DOM 并上报快照），因此这里累加而不是覆盖。
+   */
   setReregister(fn: (() => void) | undefined): void {
-    this.opts.reregister = fn;
+    if (!fn) {
+      this.reregisterHooks = [];
+      return;
+    }
+    this.reregisterHooks.push(fn);
   }
 
   /**

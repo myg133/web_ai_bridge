@@ -26,16 +26,14 @@ func (h *WSHandler) startChatTurn(c *conn, in *Inbound) {
 		h.replyChatError(c, core.NewID(), "chat is not configured: no ChatHandler or RemoteChatURL set on the server")
 		return
 	}
-	if c.sessionID == "" {
+	// 在开始时刻快照 sessionID / pageID。
+	// sessionID 会因 conversation.new 中途改变，退出时再读会导致
+	// chatState 里按旧会话登记的条目永远不被清理（该会话此后永久 "in progress"）。
+	sessionID, pageID, _, _ := c.meta()
+	if sessionID == "" {
 		h.log.Debug("chat ignored: page not registered")
 		return
 	}
-
-	// 在开始时刻快照 sessionID / pageID。
-	// c.sessionID 会因 conversation.new 中途改变，退出时再读会导致
-	// chatState 里按旧会话登记的条目永远不被清理（该会话此后永久 "in progress"）。
-	sessionID := c.sessionID
-	pageID := c.pageID
 
 	turnID := core.NewID()
 

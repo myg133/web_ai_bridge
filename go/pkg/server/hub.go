@@ -46,7 +46,12 @@ type ToolSetNotifier interface {
 }
 
 type conn struct {
-	clientID  string
+	clientID string
+
+	// metaMu 保护下面四个字段：它们会被 WS 读循环、conversation.new
+	// 的广播路径、chat 回合 goroutine 同时访问。
+	// 不锁会产生真实的数据竞争（-race 可复现）。
+	metaMu    sync.RWMutex
 	sessionID string
 	pageID    string
 	siteID    string
@@ -221,7 +226,8 @@ func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.Conve
 func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []string) *core.PageConnection {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	sess := h.resolveSessionLocked(c.siteID, userID, c.sessionID)
+	_, _, siteID, _ := c.meta()
+	sess := h.resolveSessionLocked(siteID, userID, cSessionID(c))
 	seq := h.pageSeq[""] + 1
 	h.pageSeq[""] = seq
 	pageID := fmt.Sprintf("p%d", seq)
@@ -229,7 +235,7 @@ func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []stri
 		ID:           pageID,
 		ClientID:     c.clientID,
 		SessionID:    sess.ID,
-		SiteID:       c.siteID,
+		SiteID:       siteID,
 		UserID:       userID,
 		Page:         page,
 		ConnectedAt:  time.Now(),
@@ -239,23 +245,24 @@ func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []stri
 	h.pages[pageID] = pc
 	sess.PageIDs = append(sess.PageIDs, pageID)
 	sess.ActivePage = pageID
-	c.sessionID = sess.ID
-	c.pageID = pageID
-	c.userID = userID
+	c.bind(sess.ID, pageID, siteID, userID)
 	return pc
 }
 
-// detachPage 移除页面与其工具。
-func (h *Hub) detachPage(clientID string) {
+// detachPage 移除一个连接的页面与其工具。
+//
+// 必须传 conn 指针而非 clientID：重连时新旧连接共用同一个 clientID，
+// 若只按 clientID 查，旧连接的 defer 会把**新**连接一起摘掉
+// （实测重连后 agent 再也调不到页面工具，而浏览器仍显示已连接）。
+func (h *Hub) detachPage(c *conn) {
 	h.mu.Lock()
-	c, ok := h.conns[clientID]
-	if !ok {
+	// 只有当注册表里仍是我这个连接时才摘除。
+	if cur, ok := h.conns[c.clientID]; !ok || cur != c {
 		h.mu.Unlock()
 		return
 	}
-	pageID := c.pageID
-	sessionID := c.sessionID
-	delete(h.conns, clientID)
+	sessionID, pageID, _, _ := c.meta()
+	delete(h.conns, c.clientID)
 	if pageID != "" {
 		delete(h.pages, pageID)
 		if s, ok := h.sessions[sessionID]; ok {
@@ -377,6 +384,36 @@ func (h *Hub) touchPage(pageID string) {
 }
 
 // --- 连接 ---
+
+// cSessionID / cSiteID 是给持锁路径用的只读访问器。
+func cSessionID(c *conn) string {
+	sid, _, _, _ := c.meta()
+	return sid
+}
+
+// meta 返回该连接绑定的会话/页面/站点/用户标识的快照。
+func (c *conn) meta() (sessionID, pageID, siteID, userID string) {
+	c.metaMu.RLock()
+	defer c.metaMu.RUnlock()
+	return c.sessionID, c.pageID, c.siteID, c.userID
+}
+
+// setSession 更新会话绑定（conversation.new 使用）。
+func (c *conn) setSession(sessionID string) {
+	c.metaMu.Lock()
+	c.sessionID = sessionID
+	c.metaMu.Unlock()
+}
+
+// bind 在 page.hello 时一次性写入页面绑定。
+func (c *conn) bind(sessionID, pageID, siteID, userID string) {
+	c.metaMu.Lock()
+	c.sessionID = sessionID
+	c.pageID = pageID
+	c.siteID = siteID
+	c.userID = userID
+	c.metaMu.Unlock()
+}
 
 // enqueue 投递一帧下行消息。
 //

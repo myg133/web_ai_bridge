@@ -39,7 +39,7 @@ func (h *Hub) newConversation(siteID, userID string) *core.ConversationSession {
 		sess.PageIDs = append(sess.PageIDs, pc.ID)
 		updatedPages = append(updatedPages, pc.ID)
 		if c, ok := h.conns[pc.ClientID]; ok {
-			c.sessionID = sess.ID
+			c.setSession(sess.ID)
 			targets = append(targets, c)
 		}
 		// 从旧会话中摘除该页面

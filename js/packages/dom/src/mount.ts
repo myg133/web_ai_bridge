@@ -225,6 +225,7 @@ export function mountAi(opts: MountOptions): MountedAi {
     opts.host.syncTools();
   });
 
+
   return {
     sync() {
       scan();

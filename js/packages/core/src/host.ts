@@ -39,9 +39,12 @@ export class ToolHost {
     return [...this.handlers.keys()];
   }
 
-  /** start 开始响应框架下发的工具调用。 */
+  /** start 开始响应框架下发的工具调用，并注册重连后的自动重新注册。 */
   start(): void {
     this.client.onInvoke = (msg) => this.handleInvoke(msg);
+    // 重连后服务端分配新 pageId、工具表被重置，必须重发 tool.register。
+    // 放在 core 里，让直接使用 AiClient + ToolHost 的接入方也自动生效。
+    this.client.setReregister(() => this.syncTools());
   }
 
   /** syncTools 把当前注册的工具同步给框架。 */

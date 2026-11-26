@@ -47,7 +47,7 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	go h.writeLoop(ctx, ws, c)
 
 	defer func() {
-		h.hub.detachPage(c.clientID)
+		h.hub.detachPage(c)
 		c.close()
 	}()
 
@@ -135,22 +135,22 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		return h.handleHello(c, in)
 
 	case MsgToolRegister:
-		if c.pageID == "" {
-			return true
+		if _, pageID, _, _ := c.meta(); pageID != "" {
+			h.hub.registerPageTools(pageID, in.Tools)
 		}
-		h.hub.registerPageTools(c.pageID, in.Tools)
 		return true
 
 	case MsgToolUnregister:
-		if c.pageID == "" {
-			return true
+		if _, pageID, _, _ := c.meta(); pageID != "" {
+			h.hub.unregisterPageTools(pageID, in.Names)
 		}
-		h.hub.unregisterPageTools(c.pageID, in.Names)
 		return true
 
 	case MsgToolResult:
 		h.hub.deliverResult(in.InvokeID, in.Result)
-		h.hub.touchPage(c.pageID)
+		if _, pageID, _, _ := c.meta(); pageID != "" {
+			h.hub.touchPage(pageID)
+		}
 		return true
 
 	case MsgSnapshotUpdate:
@@ -162,10 +162,11 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		return true
 
 	case MsgConversationNew:
-		if c.pageID == "" {
+		_, pageID, siteID, userID := c.meta()
+		if pageID == "" {
 			return true
 		}
-		h.hub.newConversation(c.siteID, c.userID)
+		h.hub.newConversation(siteID, userID)
 		return true
 
 	case MsgChatMessage, MsgChatCancel:
@@ -184,8 +185,6 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 	if c.clientID == "" {
 		c.clientID = core.NewID()
 	}
-	c.sessionID = in.SessionID
-
 	origin := ""
 	page := core.PageInfo{}
 	if in.Page != nil {
@@ -201,7 +200,9 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 	if siteID == "" {
 		siteID = c.fallbackSite
 	}
-	c.siteID = siteID
+	// 先写入 siteID 与请求的 sessionID（可能为空=新建），
+	// attachPage 再补全 sessionID/pageID。
+	c.bind(in.SessionID, "", siteID, "")
 
 	userID := in.UserToken
 	if userID == "" {

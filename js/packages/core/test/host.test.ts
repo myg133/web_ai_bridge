@@ -27,6 +27,12 @@ class FakeSocket implements WebSocketLike {
   lastJson(): any {
     return JSON.parse(this.sent[this.sent.length - 1]!);
   }
+  all(type: string): any[] {
+    return this.sent.map((s) => JSON.parse(s)).filter((m) => m.type === type);
+  }
+  drop(): void {
+    this.onclose?.({});
+  }
 }
 
 const flush = () => new Promise((r) => setTimeout(r, 0));
@@ -110,5 +116,41 @@ describe('ToolHost', () => {
     expect(msg.type).toBe('tool.unregister');
     expect(msg.names).toEqual(['x.y']);
     expect(host.registeredToolNames()).toEqual([]);
+  });
+});
+
+describe('ToolHost 重连自动重注册', () => {
+  it('重连后自动重发 tool.register', async () => {
+    const sockets: FakeSocket[] = [];
+    const client = new AiClient({
+      url: 'ws://x/ws',
+      clientId: 'c1',
+      reconnectBaseMs: 5,
+      socketFactory: () => {
+        const s = new FakeSocket();
+        sockets.push(s);
+        return s;
+      },
+    });
+    const host = new ToolHost({ client });
+    host.defineTool({ name: 'x.y', description: 'd', inputSchema: {} }, () => ({ ok: true }));
+    host.start();
+    client.connect();
+    sockets[0]!.open();
+    host.syncTools();
+    // 首次 open 也可能触发一次（行为正确，只是多余）
+    expect(sockets[0]!.all('tool.register').length).toBeGreaterThanOrEqual(1);
+
+    // 断线 -> 重连
+    sockets[0]!.drop();
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(sockets.length).toBeGreaterThanOrEqual(2);
+    const newSocket = sockets.at(-1)!;
+    newSocket.open();
+
+    const frames = newSocket.all('tool.register');
+    expect(frames.length).toBeGreaterThanOrEqual(1);
+    expect(frames.at(-1).tools.map((t: any) => t.name)).toContain('x.y');
   });
 });
