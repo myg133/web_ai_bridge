@@ -92,7 +92,7 @@ func (e *Executor) Invoke(ctx context.Context, sessionID, exposedName string, ar
 	}
 
 	ch := make(chan ToolResult, 1)
-	invokeID := newID()
+	invokeID := NewID()
 	e.mu.Lock()
 	e.pending[invokeID] = ch
 	e.mu.Unlock()
@@ -145,7 +145,8 @@ func (e *Executor) removePending(invokeID string) {
 	e.mu.Unlock()
 }
 
-func newID() string {
+// NewID 生成一个随机的 128 位十六进制标识。
+func NewID() string {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
 		return time.Now().UTC().Format("20060102150405.000000000")
