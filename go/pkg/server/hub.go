@@ -29,6 +29,12 @@ type Hub struct {
 	exec     *core.Executor
 	catalog  *core.Catalog
 	notifier ToolSetNotifier
+
+	// M2: 页面快照缓存
+	snapshots *snapshotStore
+	// M3: 对话中继与进行中的回合
+	relay *ChatRelay
+	turns *chatState
 }
 
 // ToolSetNotifier 在工具表变化时通知 MCP 连接推送 list_changed。
@@ -52,14 +58,16 @@ type conn struct {
 // NewHub 创建 Hub。
 func NewHub(log *slog.Logger, reg *core.Registry, notifier ToolSetNotifier) *Hub {
 	h := &Hub{
-		log:      log,
-		conns:    map[string]*conn{},
-		pages:    map[string]*core.PageConnection{},
-		sessions: map[string]*core.ConversationSession{},
-		active:   map[string]string{},
-		pageSeq:  map[string]int{},
-		reg:      reg,
-		notifier: notifier,
+		log:       log,
+		conns:     map[string]*conn{},
+		pages:     map[string]*core.PageConnection{},
+		sessions:  map[string]*core.ConversationSession{},
+		active:    map[string]string{},
+		pageSeq:   map[string]int{},
+		reg:       reg,
+		notifier:  notifier,
+		snapshots: newSnapshotStore(),
+		turns:     newChatState(),
 	}
 	h.catalog = core.NewCatalog(reg, h)
 	h.exec = core.NewExecutor(h.catalog, h, h, core.DefaultTimeout)
@@ -243,6 +251,7 @@ func (h *Hub) detachPage(clientID string) {
 
 	if pageID != "" {
 		h.reg.RemovePage(pageID)
+		h.snapshots.remove(pageID)
 		h.notify(sessionID)
 	}
 }
@@ -379,4 +388,78 @@ func credentialsToWire(c *core.Credentials) *CredentialsWire {
 		return nil
 	}
 	return &CredentialsWire{Type: c.Type, Value: c.Value, Headers: c.Headers}
+}
+
+// --- M2: 快照 ---
+
+// Snapshot 返回某页面的最新快照。
+func (h *Hub) Snapshot(pageID string) (*SnapshotWire, bool) {
+	return h.snapshots.get(pageID)
+}
+
+// --- M3: 对话 ---
+
+// SetChatRelay 注入对话中继。
+func (h *Hub) SetChatRelay(r *ChatRelay) {
+	h.mu.Lock()
+	h.relay = r
+	h.mu.Unlock()
+}
+
+// ChatRelay 返回已注入的对话中继（可能为 nil）。
+func (h *Hub) ChatRelay() *ChatRelay {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.relay
+}
+
+// Turns 返回回合状态表。
+func (h *Hub) Turns() *chatState { return h.turns }
+
+// VisibleTools 返回某会话当前可见的工具表。
+func (h *Hub) VisibleTools(sessionID string) []core.ToolSpec {
+	sess, ok := h.Session(sessionID)
+	if !ok {
+		return nil
+	}
+	exposed := h.catalog.Expose(sess)
+	out := make([]core.ToolSpec, 0, len(exposed))
+	for _, et := range exposed {
+		out = append(out, *et.Spec)
+	}
+	return out
+}
+
+// PageBriefs 返回会话内页面的摘要列表。
+func (h *Hub) PageBriefs(sessionID string) []core.PageBrief {
+	active := h.ActivePageOfSession(sessionID)
+	var out []core.PageBrief
+	for _, pid := range h.PagesOfSession(sessionID) {
+		out = append(out, core.PageBrief{
+			PageID: pid,
+			Label:  h.LabelOfPage(pid),
+			Route:  pageRoute(h, pid),
+			Active: pid == active,
+		})
+	}
+	return out
+}
+
+// appendTurn 把一轮问答写入会话历史。
+//
+// 未完成的回合（被取消）不写入历史：半截回复留在历史里会污染后续上下文。
+func (h *Hub) appendTurn(sessionID, userText, assistantText string, completed bool, _ core.StopReason) {
+	if !completed {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sess, ok := h.sessions[sessionID]
+	if !ok {
+		return
+	}
+	sess.AppendHistory("user", userText)
+	if assistantText != "" {
+		sess.AppendHistory("assistant", assistantText)
+	}
 }
