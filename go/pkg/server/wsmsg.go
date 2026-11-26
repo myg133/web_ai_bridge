@@ -35,12 +35,21 @@ const (
 type Inbound struct {
 	Type string `json:"type"`
 	// page.hello
-	ClientID       string       `json:"clientId,omitempty"`
-	SessionID      string       `json:"sessionId,omitempty"`
-	UserToken      string       `json:"userToken,omitempty"`
-	CredentialType string       `json:"credentialType,omitempty"`
-	Capabilities   []string     `json:"capabilities,omitempty"`
-	Page           *PagePayload `json:"page,omitempty"`
+	ClientID  string `json:"clientId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	// UserID 是宿主声明的用户标识（用于会话隔离）。
+	// 与 UserToken 是两回事：token 是凭证，绝不能用它做身份标识 ——
+	// 否则原始凭证会随 page.ready / Turn.UserID / 日志外泄。
+	// Site 是客户端声明的租户站点，仅在 Origin 不可用时作为回退。
+	// 客户端声明不可信，判据优先级见 handleHello。
+	Site           string `json:"site,omitempty"`
+	UserID         string `json:"userId,omitempty"`
+	UserToken      string `json:"userToken,omitempty"`
+	CredentialType string `json:"credentialType,omitempty"`
+	// CredentialHeaders 是 credentialType=header 时的自定义头。
+	CredentialHeaders map[string]string `json:"credentialHeaders,omitempty"`
+	Capabilities      []string          `json:"capabilities,omitempty"`
+	Page              *PagePayload      `json:"page,omitempty"`
 	// tool.register / tool.unregister
 	Tools []ToolSpecPayload `json:"tools,omitempty"`
 	Names []string          `json:"names,omitempty"`

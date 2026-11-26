@@ -14,11 +14,23 @@ import (
 type WSHandler struct {
 	log *slog.Logger
 	hub *Hub
+	// allowedOrigins 是 WebSocket 握手的 Origin 白名单。
+	// 为空表示不校验（开发默许）；生产必须显式配置，
+	// 否则任意站点都能连上来并以自报的 Site/UserID 加入会话。
+	allowedOrigins []string
 }
 
-// NewWSHandler 创建 WS 处理器。
+// NewWSHandler 创建 WS 处理器（不校验 Origin）。
 func NewWSHandler(log *slog.Logger, hub *Hub) *WSHandler {
 	return &WSHandler{log: log, hub: hub}
+}
+
+// NewWSHandlerWithOrigins 创建校验 Origin 白名单的 WS 处理器。
+//
+// 这既是浏览器的跨站防护，也是多租户隔离的第一道闸：
+// 没有它，任意站点都能声明别人的 site 并混入其会话。
+func NewWSHandlerWithOrigins(log *slog.Logger, hub *Hub, allowedOrigins []string) *WSHandler {
+	return &WSHandler{log: log, hub: hub, allowedOrigins: allowedOrigins}
 }
 
 const (
@@ -28,8 +40,17 @@ const (
 
 // ServeHTTP 升级连接并进入消息循环。
 func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// Origin 校验：
+	//   - 未配置白名单 -> 不校验（开发模式，日志告警）
+	//   - 已配置 -> 用 coder/websocket 的 OriginPatterns 做匹配
+	patterns := []string{"*"}
+	if len(h.allowedOrigins) > 0 {
+		patterns = h.allowedOrigins
+	} else {
+		h.log.Warn("websocket accepting any Origin; set Config.AllowedOrigins in production")
+	}
 	ws, err := websocket.Accept(w, r, &websocket.AcceptOptions{
-		OriginPatterns: []string{"*"},
+		OriginPatterns: patterns,
 	})
 	if err != nil {
 		h.log.Debug("websocket accept failed", "err", err)
@@ -196,7 +217,12 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 			Origin: in.Page.Origin,
 		}
 	}
+	// Site 判定优先级：页面声明的 origin > 客户端 site 声明 > 请求 Host。
+	// 注意：客户端声明不可信，仅在没有更强依据时使用。
 	siteID := core.NormalizeOrigin(origin)
+	if siteID == "" {
+		siteID = core.NormalizeOrigin(in.Site)
+	}
 	if siteID == "" {
 		siteID = c.fallbackSite
 	}
@@ -204,18 +230,26 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 	// attachPage 再补全 sessionID/pageID。
 	c.bind(in.SessionID, "", siteID, "")
 
-	userID := in.UserToken
+	// 身份与凭证严格分离：
+	//   - userID 仅用于会话隔离，由宿主通过 data-user-id / AiBridge.connect({userId}) 声明；
+	//   - token 是凭证，只进 session.Credentials，不外显到 page.ready / Turn.UserID。
+	// 绝不能用 token 当 userID —— 那会把原始凭证回显给前端与 Agent 应用。
+	userID := in.UserID
 	if userID == "" {
 		userID = "anonymous"
 	}
 
 	pc := h.hub.attachPage(c, page, userID, in.Capabilities)
 
-	// 登记凭证到会话（仅内存态）
-	if in.UserToken != "" {
+	// 登记凭证到会话（仅内存态，不落库、不写日志）
+	if in.UserToken != "" || len(in.CredentialHeaders) > 0 {
 		h.hub.mu.Lock()
 		if s, ok := h.hub.sessions[pc.SessionID]; ok {
-			s.Credentials = &core.Credentials{Type: in.CredentialType, Value: in.UserToken}
+			s.Credentials = &core.Credentials{
+				Type:    in.CredentialType,
+				Value:   in.UserToken,
+				Headers: in.CredentialHeaders,
+			}
 		}
 		h.hub.mu.Unlock()
 	}

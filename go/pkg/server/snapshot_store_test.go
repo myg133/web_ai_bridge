@@ -56,7 +56,7 @@ func TestSnapshotUpdateViaWSPopulatesStore(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, c)
@@ -91,7 +91,7 @@ func TestRequestSnapshotSendsDownstream(t *testing.T) {
 	srv, hub := newTestServer(t)
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, c)
@@ -131,7 +131,7 @@ func TestToolTimeoutReachesExecutor(t *testing.T) {
 
 	c := dialWS(t, ts)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, c)

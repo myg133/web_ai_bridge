@@ -34,7 +34,7 @@ func TestEndToEndAgentCallsBrowserTool(t *testing.T) {
 	defer browser.Close(websocket.StatusNormalClosure, "")
 
 	writeMsg(t, browser, map[string]any{
-		"type": "page.hello", "clientId": "browser-1", "userToken": "u1",
+		"type": "page.hello", "clientId": "browser-1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com", "title": "订单详情", "route": "/orders/1"},
 	})
 	ready := readMsg(t, browser)
@@ -153,7 +153,7 @@ func TestEndToEndToolErrorBecomesIsError(t *testing.T) {
 	defer browser.Close(websocket.StatusNormalClosure, "")
 
 	writeMsg(t, browser, map[string]any{
-		"type": "page.hello", "clientId": "b1", "userToken": "u1",
+		"type": "page.hello", "clientId": "b1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, browser)
@@ -220,7 +220,7 @@ func TestEndToEndServerToolViaMCP(t *testing.T) {
 	}
 	defer browser.Close(websocket.StatusNormalClosure, "")
 	writeMsg(t, browser, map[string]any{
-		"type": "page.hello", "clientId": "b1", "userToken": "u1",
+		"type": "page.hello", "clientId": "b1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	ready := readMsg(t, browser)

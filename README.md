@@ -17,6 +17,8 @@ go/            Go 服务端与 Agent SDK
   examples/    可运行示例
 js/            浏览器 SDK（TypeScript）
   packages/core/
+  packages/dom/    DOM 扫描与原子原语（形态 B）
+  packages/embed/  embed.js / host-bridge.js（形态 C，esbuild 构建）
 protocol/      跨语言契约（JSON Schema + WS 消息表）
 docs/          设计文档与实现计划
 ```
@@ -42,6 +44,25 @@ docs/          设计文档与实现计划
   会话历史始终完整（从 handler 累积，而非从已投递的 delta），因此重放历史不会缺内容。
 - **会话历史仅存内存**：进程重启后丢失。宿主可自行持久化。
 - **`ReapSessions()` 需宿主定期调用**：回收无页面、无历史的空会话。
+
+## 三种接入形态
+
+| 形态 | 适用 | 接入方式 |
+|---|---|---|
+| **A 声明式** | 新项目 | `<AiTool>` 组件 / `ai.defineTool()`，工具语义 = 业务动作 |
+| **B DOM 挂载** | 老项目 | `mountAi()`，零业务改动，AI 直接操作已有界面 |
+| **C 外链嵌入** | 不改代码 | `<script src=".../embed.js" data-site="x">` 一行搞定 |
+
+形态 C 的构建与运行：
+
+```bash
+cd js/packages/embed && pnpm build   # 产出 dist/embed.js + dist/host-bridge.js
+
+cd go && go run ./examples/embed-demo
+# 打开 http://127.0.0.1:8099/host 查看宿主页面 + AI 浮层
+```
+
+iframe（跨域）形态见 [嵌入配置指南](docs/guides/embed-credentials-cors.md)。
 
 ## 快速运行
 

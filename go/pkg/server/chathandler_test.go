@@ -24,7 +24,7 @@ func TestChatMessageStreamsToPage(t *testing.T) {
 
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)
@@ -70,7 +70,7 @@ func TestChatCancelStopsTurn(t *testing.T) {
 
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)
@@ -107,7 +107,7 @@ func TestChatWithoutRelayIsIgnored(t *testing.T) {
 	// 不安装 relay
 	c := dialWS(t, srv)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)
@@ -143,7 +143,7 @@ func TestChatWithoutHandlerReportsError(t *testing.T) {
 
 	c := dialWS(t, ts)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)
@@ -180,7 +180,7 @@ func TestServerWiresConfiguredHandler(t *testing.T) {
 
 	c := dialWS(t, ts)
 	writeMsg(t, c, map[string]any{
-		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
 		"page": map[string]any{"origin": "https://acme.com"},
 	})
 	readMsg(t, c)

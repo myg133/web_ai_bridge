@@ -60,8 +60,17 @@ export interface InboundMessage {
   type: string;
   clientId?: string;
   sessionId?: string;
+  /** 租户站点标识（服务端以 Origin 为主判据，此值作参考）。 */
+  site?: string;
+  /**
+   * 宿主声明的用户标识，用于会话隔离。
+   * 与 userToken 严格分离：token 是凭证，不得用作身份。
+   */
+  userId?: string;
   userToken?: string;
   credentialType?: CredentialType;
+  /** credentialType === 'header' 时的自定义头。 */
+  credentialHeaders?: Record<string, string>;
   capabilities?: string[];
   page?: PageInfo;
   tools?: PageToolSpec[];
