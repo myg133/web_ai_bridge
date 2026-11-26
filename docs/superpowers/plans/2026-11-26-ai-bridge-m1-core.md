@@ -347,7 +347,10 @@ func (s *ToolSpec) Clone() *ToolSpec {
 ```go
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // 错误码。retriable 表示模型重试同一调用有可能成功。
 const (
@@ -359,6 +362,14 @@ const (
 	ErrInvalidHandle = "INVALID_HANDLE"
 	ErrToolError     = "TOOL_ERROR"
 	ErrNoTargetPage  = "NO_TARGET_PAGE"
+)
+
+// Go 侧的哨兵错误（用于返回 error，而非作为 ToolError.Code 字符串）。
+var (
+	// ErrDuplicateTool 表示重复注册同名服务端工具。
+	ErrDuplicateTool = errors.New("tool already registered")
+	// ErrInvalidToolSpec 表示工具定义不合法。
+	ErrInvalidToolSpec = errors.New("invalid tool spec")
 )
 
 // ToolError 是工具失败的归一化描述。
@@ -675,7 +686,7 @@ func NewRegistry() *Registry {
 // RegisterServerTool 注册一个服务端工具。重复注册同名工具会报错。
 func (r *Registry) RegisterServerTool(spec *ToolSpec) error {
 	if spec == nil || spec.Name == "" {
-		return ErrInvalidTool
+		return ErrInvalidToolSpec
 	}
 	if spec.Scope != ScopeServer {
 		spec.Scope = ScopeServer
@@ -683,7 +694,7 @@ func (r *Registry) RegisterServerTool(spec *ToolSpec) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.server[spec.Name]; exists {
-		return ErrInvalidTool
+		return ErrDuplicateTool
 	}
 	r.server[spec.Name] = spec.Clone()
 	return nil
@@ -692,7 +703,7 @@ func (r *Registry) RegisterServerTool(spec *ToolSpec) error {
 // RegisterPageTool 在页面上注册（或覆盖）一个工具。
 func (r *Registry) RegisterPageTool(pageID string, spec *ToolSpec) error {
 	if spec == nil || spec.Name == "" || pageID == "" {
-		return ErrInvalidTool
+		return ErrInvalidToolSpec
 	}
 	spec.Scope = ScopePage
 	r.mu.Lock()

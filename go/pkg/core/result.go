@@ -1,6 +1,9 @@
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // 错误码。retriable 表示模型重试同一调用有可能成功。
 const (
@@ -12,6 +15,14 @@ const (
 	ErrInvalidHandle = "INVALID_HANDLE"
 	ErrToolError     = "TOOL_ERROR"
 	ErrNoTargetPage  = "NO_TARGET_PAGE"
+)
+
+// Go 侧的哨兵错误（用于返回 error，而非作为 ToolError.Code 字符串）。
+var (
+	// ErrDuplicateTool 表示重复注册同名服务端工具。
+	ErrDuplicateTool = errors.New("tool already registered")
+	// ErrInvalidToolSpec 表示工具定义不合法。
+	ErrInvalidToolSpec = errors.New("invalid tool spec")
 )
 
 // ToolError 是工具失败的归一化描述。
