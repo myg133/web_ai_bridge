@@ -1,0 +1,89 @@
+package server
+
+import (
+	"time"
+
+	"github.com/aibridge/ai-bridge/go/pkg/core"
+)
+
+// newConversation 为一个用户创建新会话，并把其所有页面切换到新会话。
+//
+// 跟随语义：每个 (Site, User) 同时只有一个活动会话；
+// 任一处新建对话，该用户全部页面跟随切换。
+func (h *Hub) newConversation(siteID, userID string) *core.ConversationSession {
+	h.mu.Lock()
+
+	now := time.Now()
+	sess := &core.ConversationSession{
+		ID:        core.NewID(),
+		SiteID:    siteID,
+		UserID:    userID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	h.sessions[sess.ID] = sess
+
+	key := siteID + "|" + userID
+	h.active[key] = sess.ID
+
+	// 收集该用户的所有连接，准备广播
+	var targets []*conn
+	var updatedPages []string
+	var oldSessions []string
+	for _, pc := range h.pages {
+		if pc.SiteID != siteID || pc.UserID != userID {
+			continue
+		}
+		oldSession := pc.SessionID
+		pc.SessionID = sess.ID
+		sess.PageIDs = append(sess.PageIDs, pc.ID)
+		updatedPages = append(updatedPages, pc.ID)
+		if c, ok := h.conns[pc.ClientID]; ok {
+			c.sessionID = sess.ID
+			targets = append(targets, c)
+		}
+		// 从旧会话中摘除该页面
+		if old, ok := h.sessions[oldSession]; ok && old.ID != sess.ID {
+			old.PageIDs = removeString(old.PageIDs, pc.ID)
+			if old.ActivePage == pc.ID {
+				old.ActivePage = ""
+			}
+			if !containsString(oldSessions, oldSession) {
+				oldSessions = append(oldSessions, oldSession)
+			}
+		}
+	}
+	if len(updatedPages) > 0 {
+		sess.ActivePage = updatedPages[len(updatedPages)-1]
+	}
+	h.mu.Unlock()
+
+	// 取消旧会话中可能进行中的回合：页面已经切走，半截回复无处可去。
+	for _, id := range oldSessions {
+		h.turns.cancelSession(id)
+	}
+
+	// 广播切换
+	raw, err := EncodeOutbound(Outbound{
+		Type:      MsgConversationSwitched,
+		SessionID: sess.ID,
+		Reason:    "new_conversation",
+	})
+	if err != nil {
+		return sess
+	}
+	for _, c := range targets {
+		_ = c.enqueue(raw)
+	}
+	return sess
+}
+
+// containsString 判断切片中是否已包含某值。
+func containsString(list []string, v string) bool {
+	for _, s := range list {
+		if s == v {
+			return true
+		}
+	}
+	return false
+}

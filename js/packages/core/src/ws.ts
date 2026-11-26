@@ -58,6 +58,8 @@ export class AiClient {
   onInvoke?: (msg: OutboundMessage) => void | Promise<void>;
 
   private readonly handlers: AiClientHandlers;
+  /** subscribers 是 onMessage 的订阅集合，供协议扩展（如 ChatClient）复用同一条连接。 */
+  private readonly subscribers = new Set<(msg: OutboundMessage) => void>();
 
   constructor(options: AiClientOptions, handlers: AiClientHandlers = {}) {
     this.opts = options;
@@ -101,6 +103,7 @@ export class AiClient {
         void this.onInvoke?.(msg);
       }
       this.handlers.onMessage?.(msg);
+      this.subscribers.forEach((fn) => fn(msg));
     };
 
     socket.onclose = () => {
@@ -129,6 +132,18 @@ export class AiClient {
   /** send 发送一条上行消息。 */
   send(msg: InboundMessage): void {
     this.socket?.send(JSON.stringify(msg));
+  }
+
+  /**
+   * onMessage 订阅全部下行消息，返回取消订阅函数。
+   *
+   * 与构造参数里的 handlers.onMessage 不同，订阅者可以有多个。
+   */
+  onMessage(fn: (msg: OutboundMessage) => void): () => void {
+    this.subscribers.add(fn);
+    return () => {
+      this.subscribers.delete(fn);
+    };
   }
 
   /** connected 返回当前是否持有连接对象。 */

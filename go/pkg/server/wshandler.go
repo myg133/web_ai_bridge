@@ -127,6 +127,13 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		_ = c.enqueue(out)
 		return true
 
+	case MsgConversationNew:
+		if c.pageID == "" {
+			return true
+		}
+		h.hub.newConversation(c.siteID, c.userID)
+		return true
+
 	case MsgChatMessage, MsgChatCancel:
 		return h.handleChat(c, in)
 
