@@ -1,3 +1,4 @@
+import { MessageType } from '@ai-bridge/core';
 import type { AiClient, PageToolSpec, Snapshot, ToolHost, ToolResult } from '@ai-bridge/core';
 import { HandleTable } from './handle';
 import { click, fill, read, scroll, select } from './primitives';
@@ -25,6 +26,18 @@ export interface MountOptions {
   route?: string;
   /** 页面标题，默认 document.title。 */
   title?: string;
+  /**
+   * 是否自动监听 DOM 变化并重新扫描 + 上报快照，默认 true。
+   * 关闭后需手动调用 sync()。
+   */
+  observe?: boolean;
+  /** DOM 变化后重新扫描的防抖毫秒数，默认 150。 */
+  observeDebounceMs?: number;
+  /**
+   * 是否把快照上报给服务端（snapshot.update），默认 true。
+   * 关闭后服务端不会持有页面快照，但 read_page 仍可在本地工作。
+   */
+  reportSnapshot?: boolean;
 }
 
 export interface MountedAi {
@@ -36,6 +49,8 @@ export interface MountedAi {
   declare(opts: DeclareOptions): void;
   /** handleTable 暴露内部映射表（测试用）。 */
   handleTable(): HandleTable;
+  /** dispose 停止监听并断开观察器。 */
+  dispose(): void;
 }
 
 const NO_PARAMS = { type: 'object', properties: {}, required: [] } as const;
@@ -68,6 +83,37 @@ export function mountAi(opts: MountOptions): MountedAi {
       title: opts.title ?? (typeof document !== 'undefined' ? document.title : undefined),
     });
     return { scanned, rev };
+  }
+
+  /** reportSnapshot 把最新快照上报给服务端。 */
+  function reportSnapshot(): void {
+    if (opts.reportSnapshot === false) return;
+    opts.client.send({ type: MessageType.SnapshotUpdate, snapshot: lastSnapshot });
+  }
+
+  /** rescan 重新扫描、上报快照并刷新工具表。 */
+  function rescan(): void {
+    scan();
+    reportSnapshot();
+  }
+
+  let observer: MutationObserver | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function startObserve(): void {
+    if (opts.observe === false) return;
+    if (typeof MutationObserver === 'undefined') return;
+    const debounce = opts.observeDebounceMs ?? 150;
+    observer = new MutationObserver(() => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => rescan(), debounce);
+    });
+    observer.observe(root, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+      characterData: false,
+    });
   }
 
   function primitives(): Array<{ spec: PageToolSpec; run: (args: Record<string, unknown>) => ToolResult }> {
@@ -169,11 +215,16 @@ export function mountAi(opts: MountOptions): MountedAi {
     }
   }
 
+  // 服务端主动要求刷新时重新扫描并上报
+  opts.client.onSnapshotRequest(() => rescan());
+
   return {
     sync() {
       scan();
+      reportSnapshot();
       registerAll();
       opts.host.syncTools();
+      startObserve();
     },
     currentSnapshot() {
       return lastSnapshot;
@@ -183,6 +234,14 @@ export function mountAi(opts: MountOptions): MountedAi {
     },
     handleTable() {
       return table;
+    },
+    dispose() {
+      observer?.disconnect();
+      observer = null;
+      if (debounceTimer) {
+        clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
     },
   };
 }

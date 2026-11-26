@@ -8,12 +8,29 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"github.com/coder/websocket"
 )
+
+// testHubs 把测试服务器映射到它的 Hub，供需要 hub 引用的辅助函数取用。
+var (
+	testHubsMu sync.Mutex
+	testHubs   = map[*httptest.Server]*Hub{}
+)
+
+func lookupTestHub(srv any) *Hub {
+	s, ok := srv.(*httptest.Server)
+	if !ok {
+		return nil
+	}
+	testHubsMu.Lock()
+	defer testHubsMu.Unlock()
+	return testHubs[s]
+}
 
 func newTestServer(t *testing.T) (*httptest.Server, *Hub) {
 	t.Helper()
@@ -23,7 +40,15 @@ func newTestServer(t *testing.T) (*httptest.Server, *Hub) {
 	mux := http.NewServeMux()
 	mux.Handle("/ws", NewWSHandler(log, hub))
 	srv := httptest.NewServer(mux)
-	t.Cleanup(srv.Close)
+	testHubsMu.Lock()
+	testHubs[srv] = hub
+	testHubsMu.Unlock()
+	t.Cleanup(func() {
+		testHubsMu.Lock()
+		delete(testHubs, srv)
+		testHubsMu.Unlock()
+		srv.Close()
+	})
 	return srv, hub
 }
 

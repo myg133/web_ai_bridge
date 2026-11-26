@@ -2,6 +2,10 @@ package server
 
 import (
 	"context"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,3 +127,77 @@ func TestChatWithoutRelayIsIgnored(t *testing.T) {
 }
 
 var _ = context.Background
+
+// TestChatWithoutHandlerReportsError 断言：没配 ChatHandler 时，
+// 浏览器必须收到 chat.error 而不是被静默丢弃（否则前端一直转圈）。
+func TestChatWithoutHandlerReportsError(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := NewServer(log, Config{}) // 不配 ChatHandler / RemoteChatURL
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	c := dialWS(t, ts)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{"type": "chat.message", "text": "hello"})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		out := readMsg(t, c)
+		if out.Type == MsgChatError {
+			if !strings.Contains(out.Message, "not configured") {
+				t.Fatalf("unexpected error message: %q", out.Message)
+			}
+			return
+		}
+	}
+	t.Fatal("expected chat.error when no handler is configured")
+}
+
+// TestServerWiresConfiguredHandler 断言 NewServer 会接上 Config 里的 handler。
+func TestServerWiresConfiguredHandler(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	h := &scriptedHandler{events: []core.ChatEvent{
+		{Type: core.ChatEventDelta, Text: "ok"},
+		{Type: core.ChatEventDone, StopReason: core.StopEndTurn},
+	}}
+	srv := NewServer(log, Config{ChatHandler: h})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	if srv.ChatRelay() == nil || srv.ChatRelay().Handler() == nil {
+		t.Fatal("NewServer must wire Config.ChatHandler into the relay")
+	}
+
+	c := dialWS(t, ts)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{"type": "chat.message", "text": "hi"})
+
+	var got string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		out := readMsg(t, c)
+		if out.Type == MsgChatDelta {
+			got += out.Text
+		}
+		if out.Type == MsgChatDone {
+			if got != "ok" {
+				t.Fatalf("unexpected reply: %q", got)
+			}
+			return
+		}
+		if out.Type == MsgChatError {
+			t.Fatalf("unexpected chat error: %s", out.Message)
+		}
+	}
+	t.Fatal("never received chat.done")
+}

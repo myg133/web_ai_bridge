@@ -89,47 +89,86 @@ func (r *ChatRelay) Run(ctx context.Context, sessionID, text string, attachments
 }
 
 // pump 消费 handler 的事件流，累积助手文本并写入会话历史。
+// pump 消费 handler 的事件流，累积助手文本并写入会话历史。
+//
+// 不变式：
+//   - 无论因何退出，out 上**恰好**投递一个终态事件（Done 或 Error）；
+//   - 只有正常完成的回合（completed == true）才写入会话历史，
+//     半截回复写进历史会污染后续上下文；
+//   - 取消时终态事件带 StopCancelled，且必须投递成功 —— 否则前端会一直转圈。
 func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, userText string, inner <-chan core.ChatEvent, out chan<- core.ChatEvent) {
 	defer close(out)
 
 	var assistantText []byte
 	stopReason := core.StopEndTurn
 	completed := false
+	// terminalSent 确保终态事件只投递一次。
+	terminalSent := false
+
+	sendTerminal := func(ev core.ChatEvent) {
+		if terminalSent {
+			return
+		}
+		terminalSent = true
+		r.emitFinal(out, ev)
+	}
 
 	defer func() {
-		// 无论正常结束还是取消，都把本轮对话写入历史（被取消的回合由 Hub 丢弃）
+		// 兜底：任何意料之外的退出都应让前端收到终态事件，
+		// 而不是让它一直等（前端只能靠 ping 超时才发现）。
+		if !terminalSent {
+			reason := stopReason
+			if !completed && reason == core.StopEndTurn {
+				reason = core.StopCancelled
+			}
+			sendTerminal(core.ChatEvent{Type: core.ChatEventDone, StopReason: reason})
+		}
 		r.hub.appendTurn(sess.ID, userText, string(assistantText), completed, stopReason)
 	}()
 
 	for {
 		select {
 		case <-ctx.Done():
+			// 取消：绝不写历史，且必须让前端收到终态
 			stopReason = core.StopCancelled
-			r.emitFinal(out, core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopCancelled})
+			sendTerminal(core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopCancelled})
 			return
 		case ev, ok := <-inner:
 			if !ok {
+				// handler 正常关闭通道：这是一次完整回合
 				completed = true
-				r.emit(ctx, out, core.ChatEvent{Type: core.ChatEventDone, StopReason: stopReason})
+				sendTerminal(core.ChatEvent{Type: core.ChatEventDone, StopReason: stopReason})
 				return
 			}
 			switch ev.Type {
 			case core.ChatEventDelta:
 				assistantText = append(assistantText, ev.Text...)
 				if !r.emit(ctx, out, ev) {
-					return
+					// 投递失败有两种可能：ctx 被取消，或下游已关闭。
+					// 两者都不是完整回合 —— 不能当成正常结束写历史。
+					if ctx.Err() != nil {
+						stopReason = core.StopCancelled
+					} else {
+						stopReason = core.StopCancelled
+					}
+					return // defer 会补终态事件
 				}
 			case core.ChatEventDone:
 				completed = true
 				stopReason = ev.StopReason
-				r.emit(ctx, out, ev)
+				if stopReason == "" {
+					stopReason = core.StopEndTurn
+				}
+				sendTerminal(ev)
 				return
 			case core.ChatEventError:
 				stopReason = core.StopError
-				r.emit(ctx, out, ev)
+				// 错误回合不写历史
+				sendTerminal(ev)
 				return
 			default:
 				if !r.emit(ctx, out, ev) {
+					stopReason = core.StopCancelled
 					return
 				}
 			}
@@ -137,7 +176,6 @@ func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, us
 	}
 }
 
-// emit 投递一个事件。返回 false 表示下游已关闭或上下文已取消，应停止。
 func (r *ChatRelay) emit(ctx context.Context, out chan<- core.ChatEvent, ev core.ChatEvent) bool {
 	select {
 	case out <- ev:

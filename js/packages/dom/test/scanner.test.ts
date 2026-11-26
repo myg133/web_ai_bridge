@@ -74,3 +74,40 @@ describe('scanInteractive', () => {
     expect(scanInteractive(root, { maxElements: 3 })).toHaveLength(3);
   });
 });
+
+describe('scanInteractive 隐藏祖先', () => {
+  it('跳过隐藏容器内的元素', () => {
+    document.body.innerHTML = `<div style="display:none"><button>隐藏</button></div>`;
+    expect(scanInteractive(document.body)).toHaveLength(0);
+  });
+
+  it('跳过 visibility:hidden 祖先内的元素', () => {
+    document.body.innerHTML = `<div style="visibility:hidden"><button>隐藏</button></div>`;
+    expect(scanInteractive(document.body)).toHaveLength(0);
+  });
+
+  it('跳过 opacity:0 祖先内的元素', () => {
+    document.body.innerHTML = `<div style="opacity:0"><button>隐藏</button></div>`;
+    expect(scanInteractive(document.body)).toHaveLength(0);
+  });
+
+  it('跳过 hidden 属性祖先内的元素', () => {
+    document.body.innerHTML = `<div hidden><button>隐藏</button></div>`;
+    expect(scanInteractive(document.body)).toHaveLength(0);
+  });
+
+  it('跳过 aria-hidden 祖先内的元素', () => {
+    document.body.innerHTML = `<div aria-hidden="true"><button>隐藏</button></div>`;
+    expect(scanInteractive(document.body)).toHaveLength(0);
+  });
+
+  it('深层嵌套隐藏也跳过', () => {
+    document.body.innerHTML = `<div style="display:none"><section><div><button>深隐藏</button></div></section></div>`;
+    expect(scanInteractive(document.body)).toHaveLength(0);
+  });
+
+  it('可见祖先内的元素仍然保留', () => {
+    document.body.innerHTML = `<div><section><button>可见</button></section></div>`;
+    expect(scanInteractive(document.body)).toHaveLength(1);
+  });
+});

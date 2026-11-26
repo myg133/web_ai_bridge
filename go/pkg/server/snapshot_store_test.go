@@ -78,3 +78,39 @@ func TestSnapshotUpdateViaWSPopulatesStore(t *testing.T) {
 	}
 	t.Fatal("snapshot never reached the store")
 }
+
+// TestRequestSnapshotSendsDownstream 断言 snapshot.request 真的会下发，
+// 而不是一个无人使用的死常量。
+func TestRequestSnapshotSendsDownstream(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	if err := hub.RequestSnapshot(ready.PageID, "cache_expired"); err != nil {
+		t.Fatal(err)
+	}
+
+	deadline := time.Now().After(time.Now().Add(3 * time.Second))
+	_ = deadline
+	for {
+		out := readMsg(t, c)
+		if out.Type == MsgSnapshotRequest {
+			if out.Reason != "cache_expired" {
+				t.Fatalf("unexpected reason: %q", out.Reason)
+			}
+			return
+		}
+	}
+}
+
+// TestRequestSnapshotUnknownPage 断言对不存在的页面返回错误而非 panic。
+func TestRequestSnapshotUnknownPage(t *testing.T) {
+	_, hub := newTestServer(t)
+	if err := hub.RequestSnapshot("nope", "x"); err == nil {
+		t.Fatal("expected error for unknown page")
+	}
+}

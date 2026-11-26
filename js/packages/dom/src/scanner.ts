@@ -30,15 +30,34 @@ const INTERACTIVE_SELECTOR = [
   '[contenteditable="true"]',
 ].join(',');
 
-/** 判断元素是否对用户可见。 */
+/**
+ * 判断元素是否对用户可见。
+ *
+ * 必须沿着祖先链检查：`getComputedStyle` 在 jsdom（以及真实浏览器里
+ * 部分属性）不会把祖先的 display:none 继承到子元素上，只看自身会
+ * 让「隐藏容器里的按钮」泄漏进快照，模型随后就能点击一个用户看不到的控件。
+ */
 function isVisible(el: HTMLElement): boolean {
   if (!el.isConnected) return false;
-  const style = el.ownerDocument.defaultView?.getComputedStyle(el);
-  if (style && (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0')) {
-    return false;
+
+  const doc = el.ownerDocument;
+  const view = doc.defaultView;
+
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    if (node.hidden) return false;
+    if (node.hasAttribute('aria-hidden') && node.getAttribute('aria-hidden') === 'true') {
+      return false;
+    }
+    // 祖先也被 data-ai-block 屏蔽时，整棵子树都不可操作
+    if (node.hasAttribute('data-ai-block')) return false;
+
+    const style = view?.getComputedStyle(node);
+    if (style) {
+      if (style.display === 'none') return false;
+      if (style.visibility === 'hidden' || style.visibility === 'collapse') return false;
+      if (style.opacity === '0') return false;
+    }
   }
-  if (el.hidden) return false;
-  // jsdom 下 getBoundingClientRect 恒为 0，因此不作为判据
   return true;
 }
 

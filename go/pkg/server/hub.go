@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
@@ -23,7 +24,10 @@ type Hub struct {
 	pages    map[string]*core.PageConnection
 	sessions map[string]*core.ConversationSession
 	active   map[string]string // "siteID|userID" -> sessionID
-	pageSeq  map[string]int    // sessionID -> 下一个 page 序号
+	// pageSeq 是 pageId 的全局计数器。pageId 必须全局唯一（跨会话、跨用户），
+	// 否则不同用户的首个页面都会叫 p1，在 h.pages 里互相覆盖。
+	// 当前实现只使用 pageSeq[""] 一个 key。
+	pageSeq map[string]int
 
 	reg      *core.Registry
 	exec     *core.Executor
@@ -53,6 +57,9 @@ type conn struct {
 	ws           *websocket.Conn
 	send         chan []byte
 	closeOnce    sync.Once
+	// closed 标记连接是否已关闭。用 atomic 而非仅依赖 channel 状态，
+	// 因为仅凭 select-default 无法区分「队列满」与「已关闭」。
+	closed atomic.Bool
 }
 
 // NewHub 创建 Hub。
@@ -361,7 +368,15 @@ func (h *Hub) touchPage(pageID string) {
 
 // --- 连接 ---
 
+// enqueue 投递一帧下行消息。
+//
+// 对已关闭或队列已满的连接返回 error，而**不会 panic**。
+// 回合与广播都可能比页面活得久，向已关闭的 channel 发送会直接带倒进程，
+// 因此这里必须做幂等的关闭检查。
 func (c *conn) enqueue(raw []byte) error {
+	if c.closed.Load() {
+		return fmt.Errorf("connection %s already closed", c.clientID)
+	}
 	select {
 	case c.send <- raw:
 		return nil
@@ -372,6 +387,7 @@ func (c *conn) enqueue(raw []byte) error {
 
 func (c *conn) close() {
 	c.closeOnce.Do(func() {
+		c.closed.Store(true)
 		close(c.send)
 		_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
 	})
@@ -399,6 +415,28 @@ func credentialsToWire(c *core.Credentials) *CredentialsWire {
 // Snapshot 返回某页面的最新快照。
 func (h *Hub) Snapshot(pageID string) (*SnapshotWire, bool) {
 	return h.snapshots.get(pageID)
+}
+
+// RequestSnapshot 要求某个页面重新上报快照。
+//
+// 页面侧收到 snapshot.request 后应重新扫描并发送 snapshot.update。
+// 用于「模型需要最新页面状态但服务端缓存已过期」的场景。
+func (h *Hub) RequestSnapshot(pageID, reason string) error {
+	h.mu.RLock()
+	clientID := ""
+	if p, ok := h.pages[pageID]; ok {
+		clientID = p.ClientID
+	}
+	c, ok := h.conns[clientID]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("page %s has no live connection", pageID)
+	}
+	raw, err := EncodeOutbound(Outbound{Type: MsgSnapshotRequest, Reason: reason})
+	if err != nil {
+		return err
+	}
+	return c.enqueue(raw)
 }
 
 // --- M3: 对话 ---

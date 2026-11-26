@@ -36,6 +36,8 @@ export interface AiClientHandlers {
   onInvoke?: (msg: OutboundMessage) => void | Promise<void>;
   onMessage?: (msg: OutboundMessage) => void;
   onClose?: () => void;
+  /** 服务端请求重推快照时调用。 */
+  onSnapshotRequest?: (msg: OutboundMessage) => void;
 }
 
 const defaultSocketFactory: SocketFactory = (url) =>
@@ -101,6 +103,8 @@ export class AiClient {
         this.handlers.onReady?.(msg);
       } else if (msg.type === MessageType.ToolInvoke) {
         void this.onInvoke?.(msg);
+      } else if (msg.type === MessageType.SnapshotRequest) {
+        this.handlers.onSnapshotRequest?.(msg);
       }
       this.handlers.onMessage?.(msg);
       this.subscribers.forEach((fn) => fn(msg));
@@ -144,6 +148,15 @@ export class AiClient {
     return () => {
       this.subscribers.delete(fn);
     };
+  }
+
+  /**
+   * onSnapshotRequest 注册快照重推回调（可后置设置）。
+   *
+   * 服务端发 snapshot.request 时调用，页面应重新扫描并上报 snapshot.update。
+   */
+  onSnapshotRequest(fn: ((msg: OutboundMessage) => void) | undefined): void {
+    this.handlers.onSnapshotRequest = fn;
   }
 
   /** connected 返回当前是否持有连接对象。 */

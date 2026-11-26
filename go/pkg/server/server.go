@@ -13,6 +13,13 @@ import (
 type Config struct {
 	// ToolTimeout 是页面工具的默认执行超时。
 	ToolTimeout time.Duration
+
+	// ChatHandler 是对话回合处理器。为 nil 时浏览器发的 chat.message
+	// 会收到一条 chat.error（而不是被静默丢弃）。
+	ChatHandler core.ChatHandler
+	// RemoteChatURL 非空时，用跨进程形态（HTTP+SSE）替代 ChatHandler。
+	// 两者同时设置时 ChatHandler 优先。
+	RemoteChatURL string
 }
 
 // Server 组装所有 IO 组件。
@@ -22,6 +29,7 @@ type Server struct {
 	registry *core.Registry
 	hub      *Hub
 	mcp      *MCPHandler
+	relay    *ChatRelay
 	mux      *http.ServeMux
 }
 
@@ -33,6 +41,17 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 	reg := core.NewRegistry()
 	hub := NewHub(log, reg, nil)
 	mcp := NewMCPHandler(hub)
+
+	// 对话回路：Config 里配了 handler 就接上，否则 WS 层会明确报错。
+	relay := NewChatRelay(log, hub)
+	switch {
+	case cfg.ChatHandler != nil:
+		relay.SetHandler(cfg.ChatHandler)
+	case cfg.RemoteChatURL != "":
+		relay.SetHandler(NewRemoteChatHandler(cfg.RemoteChatURL))
+	}
+	hub.SetChatRelay(relay)
+
 	mux := http.NewServeMux()
 	mux.Handle("/ws", NewWSHandler(log, hub))
 	mux.Handle("/mcp/", mcp)
@@ -46,9 +65,13 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 		registry: reg,
 		hub:      hub,
 		mcp:      mcp,
+		relay:    relay,
 		mux:      mux,
 	}
 }
+
+// ChatRelay 暴露对话中继，供同进程形态的宿主注入 handler。
+func (s *Server) ChatRelay() *ChatRelay { return s.relay }
 
 // Registry 暴露工具注册表，供宿主注册服务端工具。
 func (s *Server) Registry() *core.Registry { return s.registry }

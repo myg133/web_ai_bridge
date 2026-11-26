@@ -21,7 +21,19 @@ func main() {
 		addr = ":8080"
 	}
 
-	srv := server.NewServer(log, server.Config{})
+	cfg := server.Config{}
+	// 对话回路需要 Agent 应用提供 ChatHandler。
+	// 独立进程形态用 HTTP+SSE 回调：
+	//	AI_BRIDGE_CHAT_URL=http://localhost:9000/chat/turn ./ai-bridge
+	// 未设置时浏览器发 chat.message 会收到明确的 chat.error，而不是被静默丢弃。
+	if u := os.Getenv("AI_BRIDGE_CHAT_URL"); u != "" {
+		cfg.RemoteChatURL = u
+		log.Info("chat relay configured", "mode", "remote", "url", u)
+	} else {
+		log.Warn("AI_BRIDGE_CHAT_URL not set: chat messages will return an error")
+	}
+
+	srv := server.NewServer(log, cfg)
 	httpSrv := &http.Server{
 		Addr:              addr,
 		Handler:           srv.Handler(),

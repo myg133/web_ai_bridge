@@ -21,8 +21,9 @@ func (h *WSHandler) handleChat(c *conn, in *Inbound) bool {
 // startChatTurn 启动一个对话回合，把事件流转成 WS 下行消息。
 func (h *WSHandler) startChatTurn(c *conn, in *Inbound) {
 	relay := h.hub.ChatRelay()
-	if relay == nil {
-		h.log.Debug("chat ignored: no relay configured")
+	if relay == nil || relay.Handler() == nil {
+		// 不要静默丢弃：前端会一直转圈，且宿主无从得知没接线。
+		h.replyChatError(c, core.NewID(), "chat is not configured: no ChatHandler or RemoteChatURL set on the server")
 		return
 	}
 	if c.sessionID == "" {

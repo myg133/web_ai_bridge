@@ -25,13 +25,16 @@ import (
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/agent"
+	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"github.com/aibridge/ai-bridge/go/pkg/server"
 	"github.com/coder/websocket"
 )
 
 func main() {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := server.NewServer(log, server.Config{})
+	srv := server.NewServer(log, server.Config{
+		ChatHandler: &demoChatHandler{},
+	})
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -168,4 +171,30 @@ func readJSONErr(ctx context.Context, c *websocket.Conn) (map[string]any, error)
 		return nil, err
 	}
 	return out, nil
+}
+
+// demoChatHandler 是一个脚本化的「假 Agent」：
+// 它不调 LLM，而是把用户输入原样回显，并报告当前页面状态。
+// 真实系统里这里换成你的 LLM loop（经 MCP 调读册工具）。
+type demoChatHandler struct{}
+
+func (d *demoChatHandler) Handle(ctx context.Context, turn core.Turn) (<-chan core.ChatEvent, error) {
+	ch := make(chan core.ChatEvent, 4)
+	go func() {
+		defer close(ch)
+		reply := "（demo）收到：" + turn.Text
+		if len(turn.Pages) > 0 {
+			reply += fmt.Sprintf("；当前有 %d 个页面可操作", len(turn.Pages))
+		}
+		select {
+		case ch <- core.ChatEvent{Type: core.ChatEventDelta, Text: reply}:
+		case <-ctx.Done():
+			return
+		}
+		select {
+		case ch <- core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopEndTurn}:
+		case <-ctx.Done():
+		}
+	}()
+	return ch, nil
 }

@@ -77,3 +77,94 @@ describe('mountAi', () => {
     expect(names).toContain('order.submit');
   });
 });
+
+describe('mountAi 快照上报与观察', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('sync 上报 snapshot.update 给服务端', () => {
+    const { socket, client, host } = setup(`<button>提交</button>`);
+    const ai = mountAi({ client, host, root: document.body });
+    client.connect();
+    socket.open();
+    ai.sync();
+
+    const ups = socket.all('snapshot.update');
+    expect(ups.length).toBeGreaterThanOrEqual(1);
+    const snap = ups.at(-1).snapshot;
+    expect(snap.elements).toHaveLength(1);
+    expect(snap.elements[0]).toMatchObject({ handle: 'h1', tag: 'button', text: '提交' });
+    expect(snap.rev).toBeGreaterThanOrEqual(1);
+  });
+
+  it('reportSnapshot:false 时不上报', () => {
+    const { socket, client, host } = setup(`<button>b</button>`);
+    const ai = mountAi({ client, host, root: document.body, reportSnapshot: false });
+    client.connect();
+    socket.open();
+    ai.sync();
+    expect(socket.all('snapshot.update')).toHaveLength(0);
+  });
+
+  it('DOM 变化后自动重新扫描并上报新快照', async () => {
+    const { socket, client, host } = setup(`<button>a</button>`);
+    const ai = mountAi({
+      client,
+      host,
+      root: document.body,
+      observeDebounceMs: 10,
+    });
+    client.connect();
+    socket.open();
+    ai.sync();
+
+    const before = socket.all('snapshot.update').length;
+
+    const btn = document.createElement('button');
+    btn.textContent = 'b';
+    document.body.appendChild(btn);
+
+    // 等防抖
+    await new Promise((r) => setTimeout(r, 60));
+
+    const after = socket.all('snapshot.update');
+    expect(after.length).toBeGreaterThan(before);
+    expect(after.at(-1).snapshot.elements.length).toBe(2);
+    ai.dispose();
+  });
+
+  it('observe:false 时不自动重扫', async () => {
+    const { socket, client, host } = setup(`<button>a</button>`);
+    const ai = mountAi({ client, host, root: document.body, observe: false });
+    client.connect();
+    socket.open();
+    ai.sync();
+    const before = socket.all('snapshot.update').length;
+
+    const btn = document.createElement('button');
+    btn.textContent = 'b';
+    document.body.appendChild(btn);
+    await new Promise((r) => setTimeout(r, 60));
+
+    expect(socket.all('snapshot.update').length).toBe(before);
+    ai.dispose();
+  });
+
+  it('dispose 停止观察', async () => {
+    const { socket, client, host } = setup(`<button>a</button>`);
+    const ai = mountAi({ client, host, root: document.body, observeDebounceMs: 10 });
+    client.connect();
+    socket.open();
+    ai.sync();
+    ai.dispose();
+
+    const before = socket.all('snapshot.update').length;
+    const btn = document.createElement('button');
+    btn.textContent = 'b';
+    document.body.appendChild(btn);
+    await new Promise((r) => setTimeout(r, 60));
+
+    expect(socket.all('snapshot.update').length).toBe(before);
+  });
+});
