@@ -77,13 +77,20 @@ func (r *ChatRelay) Run(ctx context.Context, sessionID, text string, attachments
 		Tools:     r.hub.VisibleTools(sessionID),
 		Pages:     r.hub.PageBriefs(sessionID),
 	}
+	for _, a := range attachments {
+		turn.Attachments = append(turn.Attachments, core.Attachment{
+			Kind: a.Kind,
+			Name: a.Name,
+			URL:  a.URL,
+		})
+	}
 
 	inner, err := h.Handle(ctx, turn)
 	if err != nil {
 		return nil, err
 	}
 
-	out := make(chan core.ChatEvent, 16)
+	out := make(chan core.ChatEvent, 256)
 	go r.pump(ctx, sess, text, inner, out)
 	return out, nil
 }
@@ -150,11 +157,9 @@ func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, us
 			switch ev.Type {
 			case core.ChatEventDelta:
 				assistantText = append(assistantText, ev.Text...)
-				if !r.emit(ctx, out, ev) {
-					// 投递失败：ctx 被取消或下游已关闭。两者都不是完整回合。
-					stopReason = core.StopCancelled
-					return // defer 会补终态事件
-				}
+				// delta 是洪水流量：下游跟不上时允许丢弃，但不能因此
+				// 卡住 pump 而让终态事件永远发不出去。
+				r.emitDelta(ctx, out, ev)
 			case core.ChatEventDone:
 				completed = true
 				stopReason = ev.StopReason
@@ -175,6 +180,22 @@ func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, us
 				}
 			}
 		}
+	}
+}
+
+// emitDelta 尽力投递一个增量事件。
+//
+// 与 emit 不同，它在下游拥塞时**丢弃**该 delta 而不是阻塞：
+// delta 丢失只影响显示流畅度，而阻塞会导致后续的终态事件无法送达。
+// 返回 false 仅表示 ctx 已取消。
+func (r *ChatRelay) emitDelta(ctx context.Context, out chan<- core.ChatEvent, ev core.ChatEvent) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case out <- ev:
+		return true
+	default:
+		return true // 拥塞：丢弃该 delta，继续推进
 	}
 }
 

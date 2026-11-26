@@ -1,8 +1,14 @@
 package server
 
 import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/aibridge/ai-bridge/go/pkg/core"
 )
 
 func TestSnapshotStorePutAndGet(t *testing.T) {
@@ -112,5 +118,61 @@ func TestRequestSnapshotUnknownPage(t *testing.T) {
 	_, hub := newTestServer(t)
 	if err := hub.RequestSnapshot("nope", "x"); err == nil {
 		t.Fatal("expected error for unknown page")
+	}
+}
+
+// TestToolTimeoutReachesExecutor 断言 Server.Config.ToolTimeout 真的生效，
+// 而不是一个被忽略的配置项。
+func TestToolTimeoutReachesExecutor(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := NewServer(log, Config{ToolTimeout: 7 * time.Millisecond})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	c := dialWS(t, ts)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+	writeMsg(t, c, map[string]any{
+		"type":  "tool.register",
+		"tools": []map[string]any{{"name": "slow.op", "description": "d", "inputSchema": map[string]any{}}},
+	})
+	waitForTool(t, srv.Hub(), ready.SessionID, "slow.op")
+
+	// 不回应 tool.invoke，应在一个远小于默认 30s 的时间内超时
+	start := time.Now()
+	res := srv.Hub().Executor().Invoke(context.Background(), ready.SessionID, "slow.op", nil, core.InvokeOptions{})
+	elapsed := time.Since(start)
+
+	if res.OK || res.Error == nil || res.Error.Code != core.ErrTimeout {
+		t.Fatalf("expected TIMEOUT, got %+v", res)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("configured timeout not applied: took %v", elapsed)
+	}
+}
+
+// TestSnapshotEpochAllowsRemount 断言：页面重新挂载（epoch 递增、rev 归零）后，
+// 新快照不会被旧 epoch 的高 rev 永久压住。
+func TestSnapshotEpochAllowsRemount(t *testing.T) {
+	s := newSnapshotStore()
+
+	// 第一次挂载，rev 涨到 999
+	s.put("p1", &SnapshotWire{Epoch: 1, Rev: 999, Route: "/old"})
+
+	// 重新挂载：epoch=2，rev 从 0 重数
+	if !s.put("p1", &SnapshotWire{Epoch: 2, Rev: 1, Route: "/new"}) {
+		t.Fatal("snapshot from a newer epoch must be accepted even with lower rev")
+	}
+	got, _ := s.get("p1")
+	if got.Route != "/new" || got.Epoch != 2 {
+		t.Fatalf("expected new epoch snapshot, got %+v", got)
+	}
+
+	// 同 epoch 下旧 rev 仍应被拒绝
+	if s.put("p1", &SnapshotWire{Epoch: 2, Rev: 0, Route: "/stale"}) {
+		t.Fatal("stale rev within the same epoch must be rejected")
 	}
 }

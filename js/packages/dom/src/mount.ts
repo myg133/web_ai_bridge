@@ -15,6 +15,13 @@ export interface DeclareOptions {
   triggersClick?: boolean;
 }
 
+/** 全局单调递增的挂载代号，用于区分同一页面的多次 mountAi。 */
+let epochCounter = 0;
+function nextEpoch(): number {
+  epochCounter += 1;
+  return epochCounter;
+}
+
 export interface MountOptions {
   client: AiClient;
   host: ToolHost;
@@ -26,6 +33,8 @@ export interface MountOptions {
   route?: string;
   /** 页面标题，默认 document.title。 */
   title?: string;
+  /** 显式指定挂载代号；省略时自动分配单调递增值。 */
+  epoch?: number;
   /**
    * 是否自动监听 DOM 变化并重新扫描 + 上报快照，默认 true。
    * 关闭后需手动调用 sync()。
@@ -74,6 +83,9 @@ export function mountAi(opts: MountOptions): MountedAi {
   const table = new HandleTable();
   const declared = new Map<string, DeclareOptions>();
   let lastSnapshot: Snapshot = { rev: 0, elements: [] };
+  // epoch 在同一次挂载内保持不变；同一页面重复 mountAi 时递增，
+  // 使服务端能识别「页面重新挂载、rev 从 0 重数」。
+  const epoch = opts.epoch ?? nextEpoch();
 
   function scan(): { scanned: ScannedElement[]; rev: number } {
     const scanned = scanInteractive(root, { maxElements: opts.maxElements });
@@ -81,6 +93,7 @@ export function mountAi(opts: MountOptions): MountedAi {
     lastSnapshot = buildSnapshot(scanned, rev, {
       route: opts.route ?? (typeof location !== 'undefined' ? location.pathname : undefined),
       title: opts.title ?? (typeof document !== 'undefined' ? document.title : undefined),
+      epoch,
     });
     return { scanned, rev };
   }

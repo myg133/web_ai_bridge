@@ -28,6 +28,13 @@ const (
 	StopError StopReason = "error"
 )
 
+// Attachment 是用户消息中的一个附件。
+type Attachment struct {
+	Kind string `json:"kind"` // image | file
+	Name string `json:"name,omitempty"`
+	URL  string `json:"url,omitempty"`
+}
+
 // PageBrief 是传给 Agent 的页面摘要。
 type PageBrief struct {
 	PageID string `json:"pageId"`
@@ -49,6 +56,8 @@ type Turn struct {
 	History   []Message
 	Tools     []ToolSpec
 	Pages     []PageBrief
+	// Attachments 是本轮用户消息携带的附件。
+	Attachments []Attachment
 }
 
 // ChatEvent 是回合事件流中的一项。

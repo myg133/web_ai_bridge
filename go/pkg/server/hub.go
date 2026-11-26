@@ -67,6 +67,9 @@ type conn struct {
 	sendMu sync.Mutex
 	send   chan []byte
 	closed bool
+	// dropped 统计因队列满被丢弃的下行消息数（主要是 chat.delta）。
+	// 终态消息走 terminal 通道，不会被计入。
+	dropped uint64
 	// terminal 是终态消息（chat.done / chat.error）的专用通道。
 	//
 	// chat.delta 是洪水流量，队列满时可丢弃；但 chat.done / chat.error
@@ -78,7 +81,14 @@ type conn struct {
 }
 
 // NewHub 创建 Hub。
+//
+// toolTimeout 是页面工具的默认执行超时；<=0 时使用 core.DefaultTimeout。
 func NewHub(log *slog.Logger, reg *core.Registry, notifier ToolSetNotifier) *Hub {
+	return NewHubWithTimeout(log, reg, notifier, core.DefaultTimeout)
+}
+
+// NewHubWithTimeout 创建 Hub 并指定页面工具的默认执行超时。
+func NewHubWithTimeout(log *slog.Logger, reg *core.Registry, notifier ToolSetNotifier, toolTimeout time.Duration) *Hub {
 	h := &Hub{
 		log:       log,
 		conns:     map[string]*conn{},
@@ -92,7 +102,7 @@ func NewHub(log *slog.Logger, reg *core.Registry, notifier ToolSetNotifier) *Hub
 		turns:     newChatState(),
 	}
 	h.catalog = core.NewCatalog(reg, h)
-	h.exec = core.NewExecutor(h.catalog, h, h, core.DefaultTimeout)
+	h.exec = core.NewExecutor(h.catalog, h, h, toolTimeout)
 	return h
 }
 
@@ -275,6 +285,14 @@ func (h *Hub) detachPage(c *conn) {
 			}
 		}
 	}
+	// 该用户已无任何页面时，清掉 active 映射，避免陈旧指针长期驻留。
+	// 会话本身保留（历史可被恢复），但不再被「活动会话」引用。
+	if _, _, siteID, userID := c.meta(); siteID != "" || userID != "" {
+		key := siteID + "|" + userID
+		if sid, ok := h.active[key]; ok && !h.sessionHasPagesLocked(sid) {
+			delete(h.active, key)
+		}
+	}
 	h.mu.Unlock()
 
 	if pageID != "" {
@@ -282,6 +300,55 @@ func (h *Hub) detachPage(c *conn) {
 		h.snapshots.remove(pageID)
 		h.notify(sessionID)
 	}
+}
+
+// ReapSessions 回收无页面、无历史的空会话，返回回收数量。
+//
+// 长跑服务里 conversation.new 会不断产生新会话；用户从不发消息就离开时，
+// 这些会话既无页面也无历史，属于纯垃圾，应定期清理。
+// 有历史的会话一律保留（宿主可能提供「恢复历史对话」入口）。
+func (h *Hub) ReapSessions() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	reaped := 0
+	for id, s := range h.sessions {
+		if len(s.PageIDs) > 0 || len(s.History) > 0 {
+			continue
+		}
+		delete(h.sessions, id)
+		reaped++
+	}
+	// 顺手清掉指向已不存在会话的 active 映射
+	for key, sid := range h.active {
+		if _, ok := h.sessions[sid]; !ok {
+			delete(h.active, key)
+		}
+	}
+	return reaped
+}
+
+// SessionCount 返回当前会话数（用于监控与测试）。
+func (h *Hub) SessionCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.sessions)
+}
+
+// ActiveCount 返回当前活动会话映射数（用于监控与测试）。
+func (h *Hub) ActiveCount() int {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return len(h.active)
+}
+
+// sessionHasPagesLocked 判断会话是否还有在线页面。调用方必须持有 h.mu。
+func (h *Hub) sessionHasPagesLocked(sessionID string) bool {
+	s, ok := h.sessions[sessionID]
+	if !ok {
+		return false
+	}
+	return len(s.PageIDs) > 0
 }
 
 // registerPageTools 注册页面工具并通知 MCP 侧刷新。
@@ -430,8 +497,16 @@ func (c *conn) enqueue(raw []byte) error {
 	case c.send <- raw:
 		return nil
 	default:
+		c.dropped++
 		return fmt.Errorf("send queue full for client %s", c.clientID)
 	}
+}
+
+// Dropped 返回该连接累计丢弃的下行消息数（用于监控与告警）。
+func (c *conn) Dropped() uint64 {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	return c.dropped
 }
 
 // watchClose 在连接关闭时调用 fn，返回注销该回调的函数。

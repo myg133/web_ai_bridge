@@ -157,9 +157,14 @@ func EncodeOutbound(out Outbound) ([]byte, error) {
 // --- M2: 页面快照 ---
 
 // SnapshotWire 是页面的结构化文本快照。
+//
+// Epoch 解决「页面重新挂载后 rev 从 0 重数」的问题：SPA 重新 mountAi 时
+// 递增 epoch，服务端按 (epoch, rev) 比较新旧，避免旧 epoch 的高 rev
+// 永久压住新快照。
 type SnapshotWire struct {
 	Route    string                `json:"route,omitempty"`
 	Title    string                `json:"title,omitempty"`
+	Epoch    int64                 `json:"epoch,omitempty"`
 	Rev      int64                 `json:"rev"`
 	Elements []SnapshotElementWire `json:"elements"`
 }

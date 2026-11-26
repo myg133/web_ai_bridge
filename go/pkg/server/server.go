@@ -39,7 +39,7 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 		cfg.ToolTimeout = core.DefaultTimeout
 	}
 	reg := core.NewRegistry()
-	hub := NewHub(log, reg, nil)
+	hub := NewHubWithTimeout(log, reg, nil, cfg.ToolTimeout)
 	mcp := NewMCPHandler(hub)
 
 	// 对话回路：Config 里配了 handler 就接上，否则 WS 层会明确报错。

@@ -4,6 +4,8 @@ import type { ScannedElement } from './scanner';
 export interface SnapshotContext {
   route?: string;
   title?: string;
+  /** 页面重新挂载的代号；每次新的 mountAi 递增。 */
+  epoch?: number;
 }
 
 /**
@@ -34,5 +36,6 @@ export function buildSnapshot(
   const snap: Snapshot = { rev, elements };
   if (ctx.route !== undefined) snap.route = ctx.route;
   if (ctx.title !== undefined) snap.title = ctx.title;
+  if (ctx.epoch !== undefined) snap.epoch = ctx.epoch;
   return snap;
 }

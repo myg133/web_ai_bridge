@@ -25,11 +25,23 @@ docs/          设计文档与实现计划
 
 **M1 内核已完成**：工具抽象、页面工具注册、MCP 调用下发与结果回流、端到端跑通。
 
+**M2 已完成**：DOM 扫描、handle 映射、页面快照（含 epoch 支持 SPA 重挂载）、
+六个原子原语、`mountAi()` 一键挂载、`declare()` 语义化命名、MutationObserver 自动重扫。
+
+**M3 已完成**：ChatRelay（同进程 / 跨进程 HTTP+SSE）、框架持有会话历史、
+回合取消、多页面跟随（`conversation.new` 广播切换）、`ChatClient` 流式接收。
+
 尚未实现：
-- **M2** DOM 挂载（老项目接入）、页面快照与原子原语
-- **M3** 对话回路（Chat Relay）、多页面会话跟随
-- **M4** 外链嵌入（`embed.js` / iframe）
+- **M4** 外链嵌入（`embed.js` / iframe / host-bridge）
 - **M5** React 声明式组件、接入文档、跨语言参考实现
+
+### 已知取舍
+
+- **流式 delta 在高负载下会丢弃**：`chat.delta` 走有损队列（拥塞时丢弃），
+  以保证 `chat.done` / `chat.error` 一定送达。丢弃量可通过 `conn.Dropped()` 观测。
+  会话历史始终完整（从 handler 累积，而非从已投递的 delta），因此重放历史不会缺内容。
+- **会话历史仅存内存**：进程重启后丢失。宿主可自行持久化。
+- **`ReapSessions()` 需宿主定期调用**：回收无页面、无历史的空会话。
 
 ## 快速运行
 

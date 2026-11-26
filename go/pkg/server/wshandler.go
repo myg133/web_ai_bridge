@@ -37,7 +37,7 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	c := &conn{
 		ws:           ws,
-		send:         make(chan []byte, 64),
+		send:         make(chan []byte, 256),
 		terminal:     make(chan []byte, 16),
 		fallbackSite: core.NormalizeOrigin(r.Host),
 	}

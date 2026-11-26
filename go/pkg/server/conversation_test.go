@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"github.com/coder/websocket"
 )
 
@@ -125,4 +126,107 @@ func waitForType(t *testing.T, c *websocket.Conn, typ string) Outbound {
 	}
 	t.Fatalf("never received message of type %q", typ)
 	return Outbound{}
+}
+
+// TestReapSessionsDropsEmptyKeepsHistory 断言：空会话被回收，有历史的保留，
+// 且 active 映射不会指向已回收的会话。
+func TestReapSessionsDropsEmptyKeepsHistory(t *testing.T) {
+	_, hub := newTestServer(t)
+
+	// 空会话（无页面、无历史）
+	empty := &core.ConversationSession{ID: "empty", SiteID: "acme.com", UserID: "u-empty"}
+	hub.putSessionForTest(empty)
+
+	// 有历史、无页面的会话
+	withHistory := &core.ConversationSession{ID: "hist", SiteID: "acme.com", UserID: "u-hist"}
+	withHistory.AppendHistory("user", "hello")
+	hub.putSessionForTest(withHistory)
+
+	if got := hub.SessionCount(); got != 2 {
+		t.Fatalf("expected 2 sessions, got %d", got)
+	}
+
+	reaped := hub.ReapSessions()
+	if reaped != 1 {
+		t.Fatalf("expected to reap 1 empty session, got %d", reaped)
+	}
+	if _, ok := hub.Session("empty"); ok {
+		t.Fatal("empty session must be reaped")
+	}
+	if _, ok := hub.Session("hist"); !ok {
+		t.Fatal("session with history must be kept")
+	}
+	// active 不应再指向被回收的会话
+	if hub.ActiveCount() != 1 {
+		t.Fatalf("active map must only keep the surviving session, got %d", hub.ActiveCount())
+	}
+}
+
+// TestDetachPageClearsActiveWhenNoPagesLeft 断言最后一个页面断开后
+// active 映射被清理，不会长期指向无页面的会话。
+func TestDetachPageClearsActiveWhenNoPagesLeft(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	hub.mu.RLock()
+	before := hub.active["acme.com|u1"]
+	hub.mu.RUnlock()
+	if before == "" {
+		t.Fatal("active mapping must exist while page is connected")
+	}
+
+	_ = c.Close(websocket.StatusNormalClosure, "")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		hub.mu.RLock()
+		cur := hub.active["acme.com|u1"]
+		pages := hub.PagesOfSession(ready.SessionID)
+		hub.mu.RUnlock()
+		if cur == "" && len(pages) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	hub.mu.RLock()
+	cur := hub.active["acme.com|u1"]
+	hub.mu.RUnlock()
+	t.Fatalf("active mapping not cleared after last page left: %q", cur)
+}
+
+// TestNewConversationInheritsCredentials 断言：切换对话后用户凭证不丢失。
+// 不继承会导致后续工具调用静默降权。
+func TestNewConversationInheritsCredentials(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userToken": "tok-123",
+		"credentialType": "bearer",
+		"page":           map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	oldSess, _ := hub.Session(ready.SessionID)
+	if oldSess.Credentials == nil || oldSess.Credentials.Value != "tok-123" {
+		t.Fatalf("credentials not registered: %+v", oldSess.Credentials)
+	}
+
+	writeMsg(t, c, map[string]any{"type": "conversation.new"})
+	switched := waitForType(t, c, MsgConversationSwitched)
+
+	newSess, ok := hub.Session(switched.SessionID)
+	if !ok {
+		t.Fatal("new session not found")
+	}
+	if newSess.Credentials == nil {
+		t.Fatal("credentials must be inherited by the new conversation")
+	}
+	if newSess.Credentials.Value != "tok-123" || newSess.Credentials.Type != "bearer" {
+		t.Fatalf("unexpected inherited credentials: %+v", newSess.Credentials)
+	}
 }

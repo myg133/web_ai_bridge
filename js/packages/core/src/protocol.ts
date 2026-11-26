@@ -147,6 +147,11 @@ export interface SnapshotElement {
 export interface Snapshot {
   route?: string;
   title?: string;
+  /**
+   * 页面重新挂载的代号。SPA 重新 mountAi 时递增，
+   * 使 rev 从 0 重数后服务端仍能识别为新快照。
+   */
+  epoch?: number;
   rev: number;
   elements: SnapshotElement[];
 }

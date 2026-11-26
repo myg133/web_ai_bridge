@@ -21,9 +21,18 @@ func (h *Hub) newConversation(siteID, userID string) *core.ConversationSession {
 		CreatedAt: now,
 		UpdatedAt: now,
 	}
+
+	// 继承旧会话的凭证：同一用户新旧对话的登录态是同一个，
+	// 不继承会导致切换对话后工具调用丢失凭证（静默降权）。
+	key := siteID + "|" + userID
+	if oldID, ok := h.active[key]; ok {
+		if old, ok := h.sessions[oldID]; ok && old.Credentials != nil {
+			sess.Credentials = old.Credentials
+		}
+	}
+
 	h.sessions[sess.ID] = sess
 
-	key := siteID + "|" + userID
 	h.active[key] = sess.ID
 
 	// 收集该用户的所有连接，准备广播

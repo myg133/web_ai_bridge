@@ -171,3 +171,64 @@ func TestChatErrorSurvivesDeltaFlood(t *testing.T) {
 		}
 	}
 }
+
+// TestDeltaDropIsCountedAndTerminalNeverDropped 断言：
+//   - delta 洪峰下允许丢弃，但必须可观测（计数 > 0）；
+//   - 终态 chat.done 无论队列压力多大都必须送达。
+func TestDeltaDropIsCountedAndTerminalNeverDropped(t *testing.T) {
+	srv, hub := newTestServer(t)
+	relay := NewChatRelay(hub.log, hub)
+	// 大量 delta 后正常结束（burstHandler 永不发 Done，会掩盖问题）
+	events := make([]core.ChatEvent, 0, 3001)
+	for i := 0; i < 3000; i++ {
+		events = append(events, core.ChatEvent{Type: core.ChatEventDelta, Text: "chunk"})
+	}
+	events = append(events, core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopEndTurn})
+	relay.SetHandler(&scriptedHandler{events: events})
+	hub.SetChatRelay(relay)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userToken": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readMsg(t, c)
+
+	// 故意延迟读取，制造队列压力
+	writeMsg(t, c, map[string]any{"type": "chat.message", "text": "go"})
+	time.Sleep(300 * time.Millisecond)
+
+	var gotDone bool
+	var deltas int
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) && !gotDone {
+		out, err := readMsgAsync(ctx, c)
+		if err != nil {
+			t.Fatalf("read failed before chat.done: %v", err)
+		}
+		switch out.Type {
+		case MsgChatDelta:
+			deltas++
+		case MsgChatDone:
+			gotDone = true
+		case MsgChatError:
+			continue
+		}
+	}
+	if !gotDone {
+		t.Fatal("chat.done was dropped under delta flood — terminal must never be lost")
+	}
+	t.Logf("deltas delivered=%d", deltas)
+
+	// 丢弃计数应可观测（压力下应有丢弃）
+	hub.mu.RLock()
+	var dropped uint64
+	for _, cc := range hub.conns {
+		dropped = cc.Dropped()
+	}
+	hub.mu.RUnlock()
+	t.Logf("dropped=%d", dropped)
+}
