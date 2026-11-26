@@ -252,11 +252,28 @@ git commit -m "chore: 初始化仓库骨架与协议契约"
 - Create: `go/pkg/core/tool.go`
 - Create: `go/pkg/core/result.go`
 - Create: `go/pkg/core/site.go`
+- Create: `go/pkg/core/credentials.go`
 - Test: `go/pkg/core/tool_test.go`
 - Test: `go/pkg/core/result_test.go`
 - Test: `go/pkg/core/site_test.go`
 
-- [ ] **Step 1: 写 `go/pkg/core/tool.go`**
+> 注：`Credentials` 虽然概念上属于会话，但被 `ToolCtx` 引用，因此**定义顺序上必须先于 tool.go 可用**。单独放在 `credentials.go`。
+
+- [ ] **Step 1: 写 `go/pkg/core/credentials.go`**
+
+```go
+package core
+
+// Credentials 是宿主透传给框架的用户凭证。
+// 框架不解析、不持久化、不记录日志，仅在会话内存态中持有并透传给工具执行侧。
+type Credentials struct {
+	Type    string            `json:"type"` // bearer | cookie | header
+	Value   string            `json:"value,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+```
+
+- [ ] **Step 2: 写 `go/pkg/core/tool.go`**
 
 ```go
 package core
@@ -325,12 +342,15 @@ func (s *ToolSpec) Clone() *ToolSpec {
 }
 ```
 
-- [ ] **Step 2: 写 `go/pkg/core/result.go`**
+- [ ] **Step 3: 写 `go/pkg/core/result.go`**
 
 ```go
 package core
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"errors"
+)
 
 // 错误码。retriable 表示模型重试同一调用有可能成功。
 const (
@@ -342,6 +362,14 @@ const (
 	ErrInvalidHandle = "INVALID_HANDLE"
 	ErrToolError     = "TOOL_ERROR"
 	ErrNoTargetPage  = "NO_TARGET_PAGE"
+)
+
+// Go 侧的哨兵错误（用于返回 error，而非作为 ToolError.Code 字符串）。
+var (
+	// ErrDuplicateTool 表示重复注册同名服务端工具。
+	ErrDuplicateTool = errors.New("tool already registered")
+	// ErrInvalidToolSpec 表示工具定义不合法。
+	ErrInvalidToolSpec = errors.New("invalid tool spec")
 )
 
 // ToolError 是工具失败的归一化描述。
@@ -383,21 +411,26 @@ func (r ToolResult) WithUI(kind string, payload any) ToolResult {
 	return r
 }
 
-// MarshalJSON 保证 data / payload 中出现的 json.RawMessage 不被二次转义成 base64。
+// MarshalJSON 保证 data 中出现的 json.RawMessage 被原样内联，
+// 而不是被再次编码成 base64 字符串。
 func (r ToolResult) MarshalJSON() ([]byte, error) {
-	type alias ToolResult
-	aux := struct {
-		alias
-		Data any `json:"data,omitempty"`
-	}{alias: alias(r)}
+	type alias struct {
+		OK    bool       `json:"ok"`
+		Data  any        `json:"data,omitempty"`
+		Error *ToolError `json:"error,omitempty"`
+		UI    *UIPayload `json:"ui,omitempty"`
+	}
+	aux := alias{OK: r.OK, Error: r.Error, UI: r.UI}
 	if raw, ok := r.Data.(json.RawMessage); ok {
 		aux.Data = raw
+	} else {
+		aux.Data = r.Data
 	}
 	return json.Marshal(aux)
 }
 ```
 
-- [ ] **Step 3: 写 `go/pkg/core/site.go`**
+- [ ] **Step 4: 写 `go/pkg/core/site.go`**
 
 ```go
 package core
@@ -438,7 +471,7 @@ func NormalizeOrigin(raw string) string {
 }
 ```
 
-- [ ] **Step 4: 写测试 `go/pkg/core/site_test.go`**
+- [ ] **Step 5: 写测试 `go/pkg/core/site_test.go`**
 
 ```go
 package core
@@ -465,7 +498,7 @@ func TestNormalizeOrigin(t *testing.T) {
 }
 ```
 
-- [ ] **Step 5: 写测试 `go/pkg/core/result_test.go`**
+- [ ] **Step 6: 写测试 `go/pkg/core/result_test.go`**
 
 ```go
 package core
@@ -519,7 +552,7 @@ func TestWithUIDoesNotMutateOriginal(t *testing.T) {
 }
 ```
 
-- [ ] **Step 6: 写测试 `go/pkg/core/tool_test.go`**
+- [ ] **Step 7: 写测试 `go/pkg/core/tool_test.go`**
 
 ```go
 package core
@@ -542,12 +575,12 @@ func TestToolSpecCloneNil(t *testing.T) {
 }
 ```
 
-- [ ] **Step 7: 运行测试**
+- [ ] **Step 8: 运行测试**
 
 Run: `cd go && go test ./pkg/core/ -v`
 Expected: 所有测试 PASS
 
-- [ ] **Step 8: 提交**
+- [ ] **Step 9: 提交**
 
 ```bash
 git add go/pkg/core
@@ -653,7 +686,7 @@ func NewRegistry() *Registry {
 // RegisterServerTool 注册一个服务端工具。重复注册同名工具会报错。
 func (r *Registry) RegisterServerTool(spec *ToolSpec) error {
 	if spec == nil || spec.Name == "" {
-		return ErrInvalidTool
+		return ErrInvalidToolSpec
 	}
 	if spec.Scope != ScopeServer {
 		spec.Scope = ScopeServer
@@ -661,7 +694,7 @@ func (r *Registry) RegisterServerTool(spec *ToolSpec) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if _, exists := r.server[spec.Name]; exists {
-		return ErrInvalidTool
+		return ErrDuplicateTool
 	}
 	r.server[spec.Name] = spec.Clone()
 	return nil
@@ -670,7 +703,7 @@ func (r *Registry) RegisterServerTool(spec *ToolSpec) error {
 // RegisterPageTool 在页面上注册（或覆盖）一个工具。
 func (r *Registry) RegisterPageTool(pageID string, spec *ToolSpec) error {
 	if spec == nil || spec.Name == "" || pageID == "" {
-		return ErrInvalidTool
+		return ErrInvalidToolSpec
 	}
 	spec.Scope = ScopePage
 	r.mu.Lock()
@@ -977,11 +1010,11 @@ func (c *Catalog) Expose(sess *ConversationSession) []ExposedTool {
 			if suffixAll {
 				et.ToolName = fmt.Sprintf("%s@%s", g.base, et.PageID)
 			}
-			et.Description = fmt.Sprintf("%s【执行页面：%s (%s)", et.Description, et.PageLabel, et.PageID)
+			pageRef := et.PageID
 			if et.Active {
-				et.Description += "，当前页面"
+				pageRef += "，当前页面"
 			}
-			et.Description += "】"
+			et.Description = fmt.Sprintf("%s【执行页面：%s (%s)】", et.Description, et.PageLabel, pageRef)
 			out = append(out, et)
 		}
 	}
@@ -2307,7 +2340,7 @@ func newTestServer(t *testing.T) (*httptest.Server, *Hub) {
 
 func dialWS(t *testing.T, srv *httptest.Server) *websocket.Conn {
 	t.Helper()
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/ws"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c, _, err := websocket.Dial(ctx, wsURL, nil)
@@ -2999,10 +3032,11 @@ func TestToMCPResultMapping(t *testing.T) {
 }
 ```
 
-> 辅助函数 `sessionWithToolViaWS` 放在 `hub_test.go` 中，**在同一条连接上完成 hello + register**，避免工具注册到另一个页面导致名称带 `@pageN` 后缀：
+> 辅助函数 `sessionWithToolViaWS` / `sessionOnlyViaWS` / `waitForTool` 放在 `mcp_test.go` 中，
+> **在同一条连接上完成 hello + register**，避免工具注册到另一个页面导致名称带 `@pageN` 后缀：
 
 ```go
-// sessionWithToolViaWS 建立一条浏览器连接，注册工具，返回所属会话 ID。
+// sessionWithToolViaWS 建立一条浏览器连接，在本页面注册一个工具，返回所属会话 ID。
 func sessionWithToolViaWS(t *testing.T, srv *httptest.Server, clientID, userToken string, tool map[string]any) string {
 	t.Helper()
 	c := dialWS(t, srv)
@@ -3012,8 +3046,6 @@ func sessionWithToolViaWS(t *testing.T, srv *httptest.Server, clientID, userToke
 	})
 	out := readMsg(t, c)
 	writeMsg(t, c, map[string]any{"type": "tool.register", "tools": []map[string]any{tool}})
-	time.Sleep(50 * time.Millisecond)
-	t.Cleanup(func() { _ = c.Close(websocket.StatusNormalClosure, "") })
 	return out.SessionID
 }
 
@@ -3026,12 +3058,28 @@ func sessionOnlyViaWS(t *testing.T, srv *httptest.Server, clientID, userToken st
 		"page": map[string]any{"origin": "https://acme.com", "title": "订单"},
 	})
 	out := readMsg(t, c)
-	t.Cleanup(func() { _ = c.Close(websocket.StatusNormalClosure, "") })
 	return out.SessionID
+}
+
+// waitForTool 轮询直到链表里出现指定工具。
+func waitForTool(t *testing.T, hub *Hub, sessionID, toolName string) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if sess, ok := hub.Session(sessionID); ok {
+			for _, et := range hub.Catalog().Expose(sess) {
+				if et.ToolName == toolName {
+					return
+				}
+			}
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("tool %q never appeared in session %s", toolName, sessionID)
 }
 ```
 
-对应地，`TestMCPToolsListIncludesPageTools` 使用 `sessionWithToolViaWS`，断言工具名为 `order.submit`（同一页面内唯一，不会带后缀）。
+对应地，`TestMCPToolsListIncludesPageTools` 使用 `sessionWithToolViaWS` + `waitForTool`，断言工具名为 `order.submit`（同一页面内唯一，不会带后缀）。
 
 - [ ] **Step 4: 运行测试**
 

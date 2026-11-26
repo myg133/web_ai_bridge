@@ -1,0 +1,161 @@
+import type { CredentialType, InboundMessage, OutboundMessage, PageInfo } from './protocol';
+import { MessageType } from './protocol';
+
+/** 最小 WebSocket 抽象，便于测试时注入替身。 */
+export interface WebSocketLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  onopen: ((ev: unknown) => void) | null;
+  onclose: ((ev: unknown) => void) | null;
+  onerror: ((ev: unknown) => void) | null;
+  onmessage: ((ev: { data: string }) => void) | null;
+}
+
+export type SocketFactory = (url: string) => WebSocketLike;
+
+export interface AiClientOptions {
+  url: string;
+  clientId: string;
+  /** 指定会话；为空则加入该用户当前活动会话。 */
+  sessionId?: string;
+  userToken?: string;
+  credentialType?: CredentialType;
+  capabilities?: string[];
+  page?: PageInfo;
+  socketFactory?: SocketFactory;
+  /** 重连初始退避（毫秒），默认 1000。 */
+  reconnectBaseMs?: number;
+  /** 重连最大退避（毫秒），默认 30000。 */
+  reconnectMaxMs?: number;
+  /** 心跳间隔（毫秒），默认 20000。 */
+  pingIntervalMs?: number;
+}
+
+export interface AiClientHandlers {
+  onReady?: (msg: OutboundMessage) => void;
+  onInvoke?: (msg: OutboundMessage) => void | Promise<void>;
+  onMessage?: (msg: OutboundMessage) => void;
+  onClose?: () => void;
+}
+
+const defaultSocketFactory: SocketFactory = (url) =>
+  new WebSocket(url) as unknown as WebSocketLike;
+
+/**
+ * AiClient 维护到框架的 WebSocket 连接：
+ * 负责 page.hello 握手、心跳、指数退避重连与消息分发。
+ */
+export class AiClient {
+  private readonly opts: AiClientOptions;
+  private readonly factory: SocketFactory;
+  private socket: WebSocketLike | null = null;
+  private closed = false;
+  private attempt = 0;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** onInvoke 由 ToolHost 注入，用于处理下发的工具调用。 */
+  onInvoke?: (msg: OutboundMessage) => void | Promise<void>;
+
+  private readonly handlers: AiClientHandlers;
+
+  constructor(options: AiClientOptions, handlers: AiClientHandlers = {}) {
+    this.opts = options;
+    this.factory = options.socketFactory ?? defaultSocketFactory;
+    this.handlers = handlers;
+    this.onInvoke = handlers.onInvoke;
+  }
+
+  /** connect 建立连接并发送 page.hello。 */
+  connect(): void {
+    if (this.closed) return;
+    const socket = this.factory(this.opts.url);
+    this.socket = socket;
+
+    socket.onopen = () => {
+      this.attempt = 0;
+      this.send({
+        type: MessageType.PageHello,
+        clientId: this.opts.clientId,
+        sessionId: this.opts.sessionId,
+        userToken: this.opts.userToken,
+        credentialType: this.opts.credentialType,
+        capabilities: this.opts.capabilities ?? [],
+        page: this.opts.page,
+      });
+      this.startPing();
+    };
+
+    socket.onmessage = (ev) => {
+      let msg: OutboundMessage;
+      try {
+        msg = JSON.parse(ev.data) as OutboundMessage;
+      } catch {
+        return;
+      }
+      if (msg.type === MessageType.PageReady) {
+        // 服务端可能分配/纠正 sessionId，记录下来供重连使用
+        if (msg.sessionId) this.opts.sessionId = msg.sessionId;
+        this.handlers.onReady?.(msg);
+      } else if (msg.type === MessageType.ToolInvoke) {
+        void this.onInvoke?.(msg);
+      }
+      this.handlers.onMessage?.(msg);
+    };
+
+    socket.onclose = () => {
+      this.stopPing();
+      this.handlers.onClose?.();
+      if (!this.closed) this.scheduleReconnect();
+    };
+
+    socket.onerror = () => {
+      // onclose 紧随其后，重连统一在那里处理
+    };
+  }
+
+  /** close 主动断开，不再重连。 */
+  close(): void {
+    this.closed = true;
+    this.stopPing();
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    this.socket?.close();
+    this.socket = null;
+  }
+
+  /** send 发送一条上行消息。 */
+  send(msg: InboundMessage): void {
+    this.socket?.send(JSON.stringify(msg));
+  }
+
+  /** connected 返回当前是否持有连接对象。 */
+  connected(): boolean {
+    return this.socket !== null;
+  }
+
+  private startPing(): void {
+    this.stopPing();
+    const interval = this.opts.pingIntervalMs ?? 20_000;
+    this.pingTimer = setInterval(() => {
+      this.send({ type: MessageType.Ping, ts: Date.now() });
+    }, interval);
+  }
+
+  private stopPing(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  private scheduleReconnect(): void {
+    const base = this.opts.reconnectBaseMs ?? 1000;
+    const max = this.opts.reconnectMaxMs ?? 30_000;
+    const delay = Math.min(base * 2 ** this.attempt, max);
+    this.attempt += 1;
+    this.reconnectTimer = setTimeout(() => this.connect(), delay);
+  }
+}

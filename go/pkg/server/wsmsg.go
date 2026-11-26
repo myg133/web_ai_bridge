@@ -1,0 +1,150 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+)
+
+// 上行消息类型
+const (
+	MsgPageHello      = "page.hello"
+	MsgToolRegister   = "tool.register"
+	MsgToolUnregister = "tool.unregister"
+	MsgToolResult     = "tool.result"
+	MsgSnapshotUpdate = "snapshot.update"
+	MsgChatMessage    = "chat.message"
+	MsgChatCancel     = "chat.cancel"
+	MsgPing           = "ping"
+)
+
+// 下行消息类型
+const (
+	MsgPageReady            = "page.ready"
+	MsgToolInvoke           = "tool.invoke"
+	MsgToolRevoke           = "tool.revoke"
+	MsgConversationSwitched = "conversation.switched"
+	MsgSnapshotRequest      = "snapshot.request"
+	MsgChatDelta            = "chat.delta"
+	MsgChatDone             = "chat.done"
+	MsgChatError            = "chat.error"
+	MsgError                = "error"
+)
+
+// Inbound 是浏览器 → 框架的统一信封。
+type Inbound struct {
+	Type string `json:"type"`
+	// page.hello
+	ClientID       string       `json:"clientId,omitempty"`
+	SessionID      string       `json:"sessionId,omitempty"`
+	UserToken      string       `json:"userToken,omitempty"`
+	CredentialType string       `json:"credentialType,omitempty"`
+	Capabilities   []string     `json:"capabilities,omitempty"`
+	Page           *PagePayload `json:"page,omitempty"`
+	// tool.register / tool.unregister
+	Tools []ToolSpecPayload `json:"tools,omitempty"`
+	Names []string          `json:"names,omitempty"`
+	// tool.result
+	InvokeID    string          `json:"invokeId,omitempty"`
+	Result      *ToolResultWire `json:"result,omitempty"`
+	SnapshotRev *int            `json:"snapshotRev,omitempty"`
+	// chat.message
+	Text string `json:"text,omitempty"`
+	// ping
+	Ts int64 `json:"ts,omitempty"`
+}
+
+// Outbound 是框架 → 浏览器的统一信封。
+type Outbound struct {
+	Type string `json:"type"`
+	// page.ready
+	ClientID  string `json:"clientId,omitempty"`
+	PageID    string `json:"pageId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+	UserID    string `json:"userId,omitempty"`
+	// tool.invoke
+	InvokeID    string           `json:"invokeId,omitempty"`
+	Name        string           `json:"name,omitempty"`
+	Args        json.RawMessage  `json:"args,omitempty"`
+	Credentials *CredentialsWire `json:"credentials,omitempty"`
+	TimeoutMs   int              `json:"timeoutMs,omitempty"`
+	// tool.revoke
+	Names []string `json:"names,omitempty"`
+	// snapshot.request
+	Reason string `json:"reason,omitempty"`
+	// chat.delta / chat.done / chat.error
+	TurnID     string `json:"turnId,omitempty"`
+	Text       string `json:"text,omitempty"`
+	StopReason string `json:"stopReason,omitempty"`
+	Message    string `json:"message,omitempty"`
+	// ping
+	Ts int64 `json:"ts,omitempty"`
+}
+
+// PagePayload 描述页面信息。
+type PagePayload struct {
+	Route  string `json:"route,omitempty"`
+	Title  string `json:"title,omitempty"`
+	URL    string `json:"url,omitempty"`
+	Origin string `json:"origin,omitempty"`
+}
+
+// ToolSpecPayload 是浏览器注册的工具描述。
+type ToolSpecPayload struct {
+	Name        string           `json:"name"`
+	Title       string           `json:"title,omitempty"`
+	Description string           `json:"description"`
+	InputSchema map[string]any   `json:"inputSchema"`
+	Annotations *AnnotationsWire `json:"annotations,omitempty"`
+}
+
+// ToolResultWire 是浏览器回传的结果。
+type ToolResultWire struct {
+	OK    bool            `json:"ok"`
+	Data  json.RawMessage `json:"data,omitempty"`
+	Error *ToolErrorWire  `json:"error,omitempty"`
+	UI    *UIPayloadWire  `json:"ui,omitempty"`
+}
+
+// ToolErrorWire 是错误描述。
+type ToolErrorWire struct {
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retriable bool   `json:"retriable"`
+}
+
+// UIPayloadWire 是面向前端的载荷。
+type UIPayloadWire struct {
+	Kind    string          `json:"kind"`
+	Payload json.RawMessage `json:"payload,omitempty"`
+}
+
+// AnnotationsWire 是 MCP 注解。
+type AnnotationsWire struct {
+	ReadOnlyHint    bool `json:"readOnlyHint,omitempty"`
+	DestructiveHint bool `json:"destructiveHint,omitempty"`
+	IdempotentHint  bool `json:"idempotentHint,omitempty"`
+}
+
+// CredentialsWire 是下发给浏览器的凭证。
+type CredentialsWire struct {
+	Type    string            `json:"type"`
+	Value   string            `json:"value,omitempty"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+// DecodeInbound 解析一帧上行消息。
+func DecodeInbound(raw []byte) (*Inbound, error) {
+	var in Inbound
+	if err := json.Unmarshal(raw, &in); err != nil {
+		return nil, fmt.Errorf("decode inbound: %w", err)
+	}
+	if in.Type == "" {
+		return nil, fmt.Errorf("inbound message missing type")
+	}
+	return &in, nil
+}
+
+// EncodeOutbound 序列化一帧下行消息。
+func EncodeOutbound(out Outbound) ([]byte, error) {
+	return json.Marshal(out)
+}

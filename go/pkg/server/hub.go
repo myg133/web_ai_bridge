@@ -1,0 +1,382 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/aibridge/ai-bridge/go/pkg/core"
+	"github.com/coder/websocket"
+)
+
+// Hub 管理所有浏览器连接、会话与页面工具注册。
+//
+// Hub 同时实现 core.PageIndex（页面查询）、core.SessionStore（会话查询）
+// 和 core.Transport（向页面下发工具调用）。
+type Hub struct {
+	log *slog.Logger
+
+	mu       sync.RWMutex
+	conns    map[string]*conn // clientID -> conn
+	pages    map[string]*core.PageConnection
+	sessions map[string]*core.ConversationSession
+	active   map[string]string // "siteID|userID" -> sessionID
+	pageSeq  map[string]int    // sessionID -> 下一个 page 序号
+
+	reg      *core.Registry
+	exec     *core.Executor
+	catalog  *core.Catalog
+	notifier ToolSetNotifier
+}
+
+// ToolSetNotifier 在工具表变化时通知 MCP 连接推送 list_changed。
+type ToolSetNotifier interface {
+	NotifyToolSetChanged(sessionID string)
+}
+
+type conn struct {
+	clientID  string
+	sessionID string
+	pageID    string
+	siteID    string
+	userID    string
+	// fallbackSite 是当页面未声明 origin 时使用的站点标识（取自请求 Host）。
+	fallbackSite string
+	ws           *websocket.Conn
+	send         chan []byte
+	closeOnce    sync.Once
+}
+
+// NewHub 创建 Hub。
+func NewHub(log *slog.Logger, reg *core.Registry, notifier ToolSetNotifier) *Hub {
+	h := &Hub{
+		log:      log,
+		conns:    map[string]*conn{},
+		pages:    map[string]*core.PageConnection{},
+		sessions: map[string]*core.ConversationSession{},
+		active:   map[string]string{},
+		pageSeq:  map[string]int{},
+		reg:      reg,
+		notifier: notifier,
+	}
+	h.catalog = core.NewCatalog(reg, h)
+	h.exec = core.NewExecutor(h.catalog, h, h, core.DefaultTimeout)
+	return h
+}
+
+// SetNotifier 注入工具表变化通知器（在 MCP 层创建后调用）。
+func (h *Hub) SetNotifier(n ToolSetNotifier) {
+	h.mu.Lock()
+	h.notifier = n
+	h.mu.Unlock()
+}
+
+// Executor 暴露执行器，供 MCP 层调用。
+func (h *Hub) Executor() *core.Executor { return h.exec }
+
+// Registry 暴露注册表。
+func (h *Hub) Registry() *core.Registry { return h.reg }
+
+// Catalog 暴露工具表渲染器。
+func (h *Hub) Catalog() *core.Catalog { return h.catalog }
+
+// Session 实现 core.SessionStore。
+func (h *Hub) Session(sessionID string) (*core.ConversationSession, bool) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	s, ok := h.sessions[sessionID]
+	return s, ok
+}
+
+// PagesOfSession 实现 core.PageIndex。
+func (h *Hub) PagesOfSession(sessionID string) []string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	s, ok := h.sessions[sessionID]
+	if !ok {
+		return nil
+	}
+	out := make([]string, len(s.PageIDs))
+	copy(out, s.PageIDs)
+	return out
+}
+
+// ActivePageOfSession 实现 core.PageIndex。
+func (h *Hub) ActivePageOfSession(sessionID string) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	s, ok := h.sessions[sessionID]
+	if !ok {
+		return ""
+	}
+	return s.ActivePage
+}
+
+// LabelOfPage 实现 core.PageIndex。
+func (h *Hub) LabelOfPage(pageID string) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	p, ok := h.pages[pageID]
+	if !ok {
+		return pageID
+	}
+	if p.Page.Title != "" {
+		return p.Page.Title
+	}
+	if p.Page.Route != "" {
+		return p.Page.Route
+	}
+	return pageID
+}
+
+// Send 实现 core.Transport。
+func (h *Hub) Send(pageID string, req core.InvokeRequest) error {
+	h.mu.RLock()
+	clientID := ""
+	if p, ok := h.pages[pageID]; ok {
+		clientID = p.ClientID
+	}
+	c, ok := h.conns[clientID]
+	h.mu.RUnlock()
+	if !ok {
+		return fmt.Errorf("page %s has no live connection", pageID)
+	}
+	out := Outbound{
+		Type:        MsgToolInvoke,
+		InvokeID:    req.InvokeID,
+		PageID:      req.PageID,
+		Name:        req.Name,
+		Args:        req.Args,
+		Credentials: credentialsToWire(req.Credentials),
+		TimeoutMs:   req.TimeoutMs,
+	}
+	raw, err := EncodeOutbound(out)
+	if err != nil {
+		return err
+	}
+	return c.enqueue(raw)
+}
+
+// --- 会话管理 ---
+
+// resolveSessionLocked 决定页面加入哪个会话：显式 sessionId 优先，否则该用户的活动会话，否则新建。
+// 调用方必须已持有 h.mu。
+func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.ConversationSession {
+	if requested != "" {
+		if s, ok := h.sessions[requested]; ok {
+			return s
+		}
+	}
+	key := siteID + "|" + userID
+	if id, ok := h.active[key]; ok {
+		if s, ok := h.sessions[id]; ok {
+			return s
+		}
+	}
+	now := time.Now()
+	s := &core.ConversationSession{
+		ID:        core.NewID(),
+		SiteID:    siteID,
+		UserID:    userID,
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	h.sessions[s.ID] = s
+	h.active[key] = s.ID
+	return s
+}
+
+// attachPage 把页面加入会话并分配 pageId。
+func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []string) *core.PageConnection {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	sess := h.resolveSessionLocked(c.siteID, userID, c.sessionID)
+	seq := h.pageSeq[sess.ID] + 1
+	h.pageSeq[sess.ID] = seq
+	pageID := fmt.Sprintf("p%d", seq)
+	pc := &core.PageConnection{
+		ID:           pageID,
+		ClientID:     c.clientID,
+		SessionID:    sess.ID,
+		SiteID:       c.siteID,
+		UserID:       userID,
+		Page:         page,
+		ConnectedAt:  time.Now(),
+		Capabilities: caps,
+		Bindings:     map[string]*core.Binding{},
+	}
+	h.pages[pageID] = pc
+	sess.PageIDs = append(sess.PageIDs, pageID)
+	sess.ActivePage = pageID
+	c.sessionID = sess.ID
+	c.pageID = pageID
+	c.userID = userID
+	return pc
+}
+
+// detachPage 移除页面与其工具。
+func (h *Hub) detachPage(clientID string) {
+	h.mu.Lock()
+	c, ok := h.conns[clientID]
+	if !ok {
+		h.mu.Unlock()
+		return
+	}
+	pageID := c.pageID
+	sessionID := c.sessionID
+	delete(h.conns, clientID)
+	if pageID != "" {
+		delete(h.pages, pageID)
+		if s, ok := h.sessions[sessionID]; ok {
+			s.PageIDs = removeString(s.PageIDs, pageID)
+			if s.ActivePage == pageID {
+				s.ActivePage = ""
+				if len(s.PageIDs) > 0 {
+					s.ActivePage = s.PageIDs[len(s.PageIDs)-1]
+				}
+			}
+		}
+	}
+	h.mu.Unlock()
+
+	if pageID != "" {
+		h.reg.RemovePage(pageID)
+		h.notify(sessionID)
+	}
+}
+
+// registerPageTools 注册页面工具并通知 MCP 侧刷新。
+func (h *Hub) registerPageTools(pageID string, specs []ToolSpecPayload) {
+	registered := 0
+	for _, sp := range specs {
+		spec := &core.ToolSpec{
+			Name:        sp.Name,
+			Title:       sp.Title,
+			Description: sp.Description,
+			Scope:       core.ScopePage,
+			InputSchema: sp.InputSchema,
+		}
+		if sp.Annotations != nil {
+			spec.Annotations = &core.Annotations{
+				ReadOnlyHint:    sp.Annotations.ReadOnlyHint,
+				DestructiveHint: sp.Annotations.DestructiveHint,
+				IdempotentHint:  sp.Annotations.IdempotentHint,
+			}
+		}
+		if err := h.reg.RegisterPageTool(pageID, spec); err != nil {
+			h.log.Warn("register page tool failed", "tool", sp.Name, "err", err)
+			continue
+		}
+		registered++
+	}
+	if registered > 0 {
+		h.notify(h.sessionOfPage(pageID))
+	}
+}
+
+// unregisterPageTools 移除页面工具。
+func (h *Hub) unregisterPageTools(pageID string, names []string) {
+	removed := h.reg.UnregisterPageTool(pageID, names)
+	if len(removed) == 0 {
+		return
+	}
+	h.notify(h.sessionOfPage(pageID))
+}
+
+func (h *Hub) sessionOfPage(pageID string) string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if p, ok := h.pages[pageID]; ok {
+		return p.SessionID
+	}
+	return ""
+}
+
+func (h *Hub) notify(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	h.mu.RLock()
+	n := h.notifier
+	h.mu.RUnlock()
+	if n != nil {
+		n.NotifyToolSetChanged(sessionID)
+	}
+}
+
+// deliverResult 把浏览器回传的结果投递给执行器。
+func (h *Hub) deliverResult(invokeID string, res *ToolResultWire) {
+	if res == nil {
+		h.exec.Deliver(invokeID, core.Fail(core.ErrToolError, "empty result", false))
+		return
+	}
+	out := core.ToolResult{OK: res.OK}
+	if res.Error != nil {
+		out.Error = &core.ToolError{
+			Code:      res.Error.Code,
+			Message:   res.Error.Message,
+			Retriable: res.Error.Retriable,
+		}
+	}
+	if len(res.Data) > 0 {
+		out.Data = json.RawMessage(res.Data)
+	}
+	if res.UI != nil {
+		out.UI = &core.UIPayload{Kind: res.UI.Kind}
+		if len(res.UI.Payload) > 0 {
+			out.UI.Payload = json.RawMessage(res.UI.Payload)
+		}
+	}
+	h.exec.Deliver(invokeID, out)
+}
+
+// touchPage 把页面标记为会话内活跃页。
+func (h *Hub) touchPage(pageID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	p, ok := h.pages[pageID]
+	if !ok {
+		return
+	}
+	if s, ok := h.sessions[p.SessionID]; ok {
+		s.ActivePage = pageID
+		s.UpdatedAt = time.Now()
+	}
+}
+
+// --- 连接 ---
+
+func (c *conn) enqueue(raw []byte) error {
+	select {
+	case c.send <- raw:
+		return nil
+	default:
+		return fmt.Errorf("send queue full for client %s", c.clientID)
+	}
+}
+
+func (c *conn) close() {
+	c.closeOnce.Do(func() {
+		close(c.send)
+		_ = c.ws.Close(websocket.StatusNormalClosure, "bye")
+	})
+}
+
+func removeString(list []string, v string) []string {
+	out := list[:0]
+	for _, s := range list {
+		if s != v {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func credentialsToWire(c *core.Credentials) *CredentialsWire {
+	if c == nil {
+		return nil
+	}
+	return &CredentialsWire{Type: c.Type, Value: c.Value, Headers: c.Headers}
+}

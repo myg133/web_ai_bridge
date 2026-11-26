@@ -1,0 +1,127 @@
+/**
+ * 与 protocol/tool.schema.json 和 protocol/ws-messages.md 保持一致的 TS 类型。
+ */
+
+export type Scope = 'server' | 'page';
+
+export interface Annotations {
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+  idempotentHint?: boolean;
+}
+
+export interface ToolSpec {
+  name: string;
+  title?: string;
+  description: string;
+  scope: Scope;
+  inputSchema: Record<string, unknown>;
+  annotations?: Annotations;
+  timeoutMs?: number;
+}
+
+export type CredentialType = 'bearer' | 'cookie' | 'header';
+
+export interface ToolError {
+  code: string;
+  message: string;
+  retriable: boolean;
+}
+
+export interface UIPayload {
+  kind: 'form' | 'confirm' | 'table' | 'text';
+  payload?: unknown;
+}
+
+export interface ToolResult {
+  ok: boolean;
+  data?: unknown;
+  error?: ToolError;
+  ui?: UIPayload;
+}
+
+export interface Credentials {
+  type: CredentialType;
+  value?: string;
+  headers?: Record<string, string>;
+}
+
+export interface PageInfo {
+  route?: string;
+  title?: string;
+  url?: string;
+  origin?: string;
+}
+
+/** 浏览器注册工具时使用的工具描述（不需要 scope）。 */
+export type PageToolSpec = Omit<ToolSpec, 'scope'>;
+
+export interface InboundMessage {
+  type: string;
+  clientId?: string;
+  sessionId?: string;
+  userToken?: string;
+  credentialType?: CredentialType;
+  capabilities?: string[];
+  page?: PageInfo;
+  tools?: PageToolSpec[];
+  names?: string[];
+  invokeId?: string;
+  result?: ToolResult;
+  snapshotRev?: number;
+  text?: string;
+  turnId?: string;
+  ts?: number;
+}
+
+export interface OutboundMessage {
+  type: string;
+  clientId?: string;
+  pageId?: string;
+  sessionId?: string;
+  userId?: string;
+  invokeId?: string;
+  name?: string;
+  args?: unknown;
+  credentials?: Credentials;
+  timeoutMs?: number;
+  names?: string[];
+  reason?: string;
+  turnId?: string;
+  text?: string;
+  stopReason?: string;
+  message?: string;
+  ts?: number;
+}
+
+export const MessageType = {
+  PageHello: 'page.hello',
+  ToolRegister: 'tool.register',
+  ToolUnregister: 'tool.unregister',
+  ToolResult: 'tool.result',
+  SnapshotUpdate: 'snapshot.update',
+  ChatMessage: 'chat.message',
+  ChatCancel: 'chat.cancel',
+  Ping: 'ping',
+  PageReady: 'page.ready',
+  ToolInvoke: 'tool.invoke',
+  ToolRevoke: 'tool.revoke',
+  ConversationSwitched: 'conversation.switched',
+  SnapshotRequest: 'snapshot.request',
+  ChatDelta: 'chat.delta',
+  ChatDone: 'chat.done',
+  ChatError: 'chat.error',
+  Error: 'error',
+} as const;
+
+/** 错误码，与 Go 侧 core 包保持一致。 */
+export const ErrorCode = {
+  InvalidTool: 'INVALID_TOOL',
+  InvalidArgs: 'INVALID_ARGS',
+  PageGone: 'PAGE_GONE',
+  Timeout: 'TIMEOUT',
+  UserCancelled: 'USER_CANCELLED',
+  InvalidHandle: 'INVALID_HANDLE',
+  ToolError: 'TOOL_ERROR',
+  NoTargetPage: 'NO_TARGET_PAGE',
+} as const;
