@@ -5,9 +5,17 @@ import (
 	"errors"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
 )
+
+// emitGrace 是终态事件的投递宽限期。
+//
+// 回合被取消时 ctx 已经关闭，但下游（WS 转发）仍需要收到 chat.done，
+// 否则浏览器永远等不到回合结束。这里给一个短暂的兜底窗口，
+// 同时避免下游彻底消失时 goroutine 永久阻塞。
+const emitGrace = time.Second
 
 // ChatRelay 编排对话回合：把用户消息交给 ChatHandler，把事件流转成 WS 消息。
 //
@@ -97,7 +105,7 @@ func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, us
 		select {
 		case <-ctx.Done():
 			stopReason = core.StopCancelled
-			r.emit(ctx, out, core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopCancelled})
+			r.emitFinal(out, core.ChatEvent{Type: core.ChatEventDone, StopReason: core.StopCancelled})
 			return
 		case ev, ok := <-inner:
 			if !ok {
@@ -136,5 +144,17 @@ func (r *ChatRelay) emit(ctx context.Context, out chan<- core.ChatEvent, ev core
 		return true
 	case <-ctx.Done():
 		return false
+	}
+}
+
+// emitFinal 投递终态事件（done / error）。
+//
+// 与 emit 不同，它不受 ctx 是否取消影响 —— 回合结束后下游仍需知道回合结束了。
+func (r *ChatRelay) emitFinal(out chan<- core.ChatEvent, ev core.ChatEvent) {
+	timer := time.NewTimer(emitGrace)
+	defer timer.Stop()
+	select {
+	case out <- ev:
+	case <-timer.C:
 	}
 }
