@@ -69,7 +69,11 @@ export interface InboundMessage {
   invokeId?: string;
   result?: ToolResult;
   snapshotRev?: number;
+  /** M2: snapshot.update */
+  snapshot?: Snapshot;
+  /** M3: chat.message / chat.cancel */
   text?: string;
+  attachments?: Attachment[];
   turnId?: string;
   ts?: number;
 }
@@ -125,3 +129,34 @@ export const ErrorCode = {
   ToolError: 'TOOL_ERROR',
   NoTargetPage: 'NO_TARGET_PAGE',
 } as const;
+
+// --- M2: 页面快照 ---
+
+export interface SnapshotElement {
+  handle: string;
+  tag: string;
+  role?: string;
+  label?: string;
+  text?: string;
+  value?: string;
+  options?: string[];
+  enabled: boolean;
+  visible: boolean;
+}
+
+export interface Snapshot {
+  route?: string;
+  title?: string;
+  rev: number;
+  elements: SnapshotElement[];
+}
+
+// --- M3: 对话回路 ---
+
+export interface Attachment {
+  kind: 'image' | 'file';
+  name?: string;
+  url?: string;
+}
+
+export type StopReason = 'end_turn' | 'max_tokens' | 'tool_use' | 'cancelled' | 'error';

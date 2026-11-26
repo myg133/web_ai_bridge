@@ -120,8 +120,7 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		return true
 
 	case MsgSnapshotUpdate:
-		h.hub.touchPage(c.pageID)
-		return true
+		return h.handleSnapshotUpdate(c, in)
 
 	case MsgPing:
 		out, _ := EncodeOutbound(Outbound{Type: MsgPing, Ts: in.Ts})
@@ -129,9 +128,7 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		return true
 
 	case MsgChatMessage, MsgChatCancel:
-		// M3 实现对话回路；M1 显式忽略而不中断连接。
-		h.log.Debug("chat message ignored (M3)", "type", in.Type)
-		return true
+		return h.handleChat(c, in)
 
 	default:
 		h.log.Debug("unhandled inbound type", "type", in.Type)

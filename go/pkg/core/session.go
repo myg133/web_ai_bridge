@@ -47,6 +47,13 @@ func (s *ConversationSession) AppendHistory(role, content string) {
 	s.UpdatedAt = now
 }
 
+// HistorySnapshot 返回历史记录的浅拷贝，避免调用方修改内部切片。
+func (s *ConversationSession) HistorySnapshot() []Message {
+	out := make([]Message, len(s.History))
+	copy(out, s.History)
+	return out
+}
+
 // PageConnection 是一个物理浏览器页面的连接态。
 type PageConnection struct {
 	ID           string

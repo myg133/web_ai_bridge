@@ -1,0 +1,67 @@
+package core
+
+import "context"
+
+// ChatEventType 是对话回合中事件流的类型。
+type ChatEventType string
+
+const (
+	// ChatEventDelta 是流式文本增量。
+	ChatEventDelta ChatEventType = "delta"
+	// ChatEventDone 表示回合正常结束。
+	ChatEventDone ChatEventType = "done"
+	// ChatEventError 表示回合异常结束。
+	ChatEventError ChatEventType = "error"
+)
+
+// StopReason 描述回合结束的原因。
+type StopReason string
+
+const (
+	// StopEndTurn 表示模型正常说完了。
+	StopEndTurn StopReason = "end_turn"
+	// StopMaxTokens 表示因长度上限截断。
+	StopMaxTokens StopReason = "max_tokens"
+	// StopCancelled 表示被用户取消。
+	StopCancelled StopReason = "cancelled"
+	// StopError 表示发生错误。
+	StopError StopReason = "error"
+)
+
+// PageBrief 是传给 Agent 的页面摘要。
+type PageBrief struct {
+	PageID string `json:"pageId"`
+	Label  string `json:"label"`
+	Route  string `json:"route,omitempty"`
+	Active bool   `json:"active"`
+}
+
+// Turn 是一次对话回合的输入。
+//
+// History 是框架持有的完整会话历史（权威副本），Agent 应用不应自行维护历史。
+// Tools 是当前会话可见的工具表（已按同名消歧规则渲染），仅供 Agent 参考；
+// 实际调用走 MCP 的 tools/call。
+type Turn struct {
+	SessionID string
+	SiteID    string
+	UserID    string
+	Text      string
+	History   []Message
+	Tools     []ToolSpec
+	Pages     []PageBrief
+}
+
+// ChatEvent 是回合事件流中的一项。
+type ChatEvent struct {
+	Type       ChatEventType `json:"type"`
+	Text       string        `json:"text,omitempty"`
+	StopReason StopReason    `json:"stopReason,omitempty"`
+	Message    string        `json:"message,omitempty"`
+}
+
+// ChatHandler 由 Agent 应用实现，负责跑自己的 LLM loop。
+type ChatHandler interface {
+	// Handle 处理一个回合。返回的事件通道会在回合结束时关闭。
+	// 实现方应在 ctx 被取消时尽快停止并关闭通道。
+	Handle(ctx context.Context, turn Turn) (<-chan ChatEvent, error)
+}

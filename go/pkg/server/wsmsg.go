@@ -47,8 +47,12 @@ type Inbound struct {
 	InvokeID    string          `json:"invokeId,omitempty"`
 	Result      *ToolResultWire `json:"result,omitempty"`
 	SnapshotRev *int            `json:"snapshotRev,omitempty"`
-	// chat.message
-	Text string `json:"text,omitempty"`
+	// snapshot.update  (M2)
+	Snapshot *SnapshotWire `json:"snapshot,omitempty"`
+	// chat.message / chat.cancel  (M3)
+	Text        string           `json:"text,omitempty"`
+	Attachments []AttachmentWire `json:"attachments,omitempty"`
+	TurnID      string           `json:"turnId,omitempty"`
 	// ping
 	Ts int64 `json:"ts,omitempty"`
 }
@@ -69,7 +73,7 @@ type Outbound struct {
 	TimeoutMs   int              `json:"timeoutMs,omitempty"`
 	// tool.revoke
 	Names []string `json:"names,omitempty"`
-	// snapshot.request
+	// snapshot.request / conversation.switched
 	Reason string `json:"reason,omitempty"`
 	// chat.delta / chat.done / chat.error
 	TurnID     string `json:"turnId,omitempty"`
@@ -147,4 +151,36 @@ func DecodeInbound(raw []byte) (*Inbound, error) {
 // EncodeOutbound 序列化一帧下行消息。
 func EncodeOutbound(out Outbound) ([]byte, error) {
 	return json.Marshal(out)
+}
+
+// --- M2: 页面快照 ---
+
+// SnapshotWire 是页面的结构化文本快照。
+type SnapshotWire struct {
+	Route    string                `json:"route,omitempty"`
+	Title    string                `json:"title,omitempty"`
+	Rev      int64                 `json:"rev"`
+	Elements []SnapshotElementWire `json:"elements"`
+}
+
+// SnapshotElementWire 是快照中的一个可交互元素。
+type SnapshotElementWire struct {
+	Handle  string   `json:"handle"`
+	Tag     string   `json:"tag"`
+	Role    string   `json:"role,omitempty"`
+	Label   string   `json:"label,omitempty"`
+	Text    string   `json:"text,omitempty"`
+	Value   string   `json:"value,omitempty"`
+	Options []string `json:"options,omitempty"`
+	Enabled bool     `json:"enabled"`
+	Visible bool     `json:"visible"`
+}
+
+// --- M3: 对话回路 ---
+
+// AttachmentWire 是用户消息中的一个附件。
+type AttachmentWire struct {
+	Kind string `json:"kind"` // image | file
+	Name string `json:"name,omitempty"`
+	URL  string `json:"url,omitempty"`
 }
