@@ -269,3 +269,77 @@ func TestClientDisconnectStopsRun(t *testing.T) {
 	}
 	t.Fatalf("run not reaped after client disconnect: active=%d", mgr.ActiveCount())
 }
+
+// TestCallServerPreparesAgentConfig 断言启用 MCP 集成时会准备配置目录。
+func TestCallServerPreparesAgentConfig(t *testing.T) {
+	tmpl := t.TempDir()
+	for _, f := range []string{"auth.json", "models.json", "settings.json"} {
+		if err := os.WriteFile(filepath.Join(tmpl, f), []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"fake": {Command: testAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{TurnTimeout: 15 * time.Second})
+	workRoot := t.TempDir()
+	srv := New(Options{
+		Log: log, Manager: mgr, Registry: reg, DefaultEngine: "fake",
+		WorkRoot:         workRoot,
+		TemplateAgentDir: tmpl,
+		SidecarBinary:    "/bin/sidecar",
+		FrameworkMCPBase: "http://fw",
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	postTurn(t, ts.URL, map[string]any{"SessionID": "conv-1", "Text": "x"})
+
+	agentDir := filepath.Join(workRoot, "conv-1", "agent")
+	raw, err := os.ReadFile(filepath.Join(agentDir, "mcp.json"))
+	if err != nil {
+		t.Fatalf("mcp.json not prepared: %v", err)
+	}
+	if !strings.Contains(string(raw), "direct") {
+		t.Fatalf("mcp.json should set exposure=direct: %s", raw)
+	}
+	if !strings.Contains(string(raw), "http://fw/mcp/conv-1") {
+		t.Fatalf("mcp.json should point at the session endpoint: %s", raw)
+	}
+}
+
+// TestCallServerFailsFastOnBadTemplate 断言模板不可用时返回 503 而非静默降级。
+func TestCallServerFailsFastOnBadTemplate(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"fake": {Command: testAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{TurnTimeout: 10 * time.Second})
+	srv := New(Options{
+		Log: log, Manager: mgr, Registry: reg, DefaultEngine: "fake",
+		WorkRoot:         t.TempDir(),
+		TemplateAgentDir: filepath.Join(t.TempDir(), "missing"),
+		SidecarBinary:    "/bin/sidecar",
+		FrameworkMCPBase: "http://fw",
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	raw, _ := json.Marshal(map[string]any{"SessionID": "s1", "Text": "x"})
+	resp, err := http.Post(ts.URL+"/chat/turn", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+}

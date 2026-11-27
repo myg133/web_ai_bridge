@@ -1,0 +1,167 @@
+// Package agentcfg 为每个会话准备隔离的 agent 配置目录。
+//
+// 为什么需要：实测发现 pi 的项目级 .pi/mcp.json 需要 project trust
+// （非交互模式下无法提供），因此必须用 PI_CODING_AGENT_DIR 指向一个
+// user-level 的隔离目录，并在其中放置凭证与 mcp.json。
+//
+// 目录布局：
+//
+//		{WorkRoot}/{SessionID}/
+//		  ├── agent/          ← 本包产物，作为 PI_CODING_AGENT_DIR / CODEX_HOME
+//		  │   ├── auth.json
+//		  │   ├── models.json
+//	 	  │   ├── settings.json
+//		  │   └── mcp.json
+//		  └── (agent 的 cwd，M6.2 使用)
+package agentcfg
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+)
+
+// Options 是 Prepare 的输入。
+type Options struct {
+	// WorkRoot 是所有会话工作目录的根。
+	WorkRoot string
+	// SessionID 用于隔离目录（框架的会话 id）。
+	SessionID string
+	// TemplateAgentDir 是「凭证 + 模型配置」的模板目录（运维提供）。
+	TemplateAgentDir string
+	// SidecarBinary 是 sidecar 可执行文件路径（写进 mcp.json 的 command）。
+	SidecarBinary string
+	// UpstreamURL 是框架的 MCP 端点。
+	UpstreamURL string
+}
+
+// requiredTemplateFiles 是模板中必须存在的文件。
+//
+// 缺任何一个都会导致 agent 无法正常工作（缺 auth.json 会让模型不可用），
+// 因此准备阶段就明确报错，而不是等到运行期才暴露。
+var requiredTemplateFiles = []string{
+	"auth.json",     // 凭证
+	"models.json",   // 模型定义
+	"settings.json", // 默认 provider/model
+}
+
+// optionalTemplateFiles 存在则复制，不存在则跳过。
+var optionalTemplateFiles = []string{
+	"models.yaml",
+	"models-store.json",
+}
+
+// Prepare 创建并填充会话的 agent 配置目录，返回其绝对路径。
+//
+// 幂等：重复调用返回同一路径，并会刷新 mcp.json
+// （upstream URL 可能随会话重建而变化）。
+func Prepare(opts Options) (string, error) {
+	if opts.WorkRoot == "" || opts.SessionID == "" {
+		return "", fmt.Errorf("agentcfg: WorkRoot and SessionID are required")
+	}
+	if opts.SidecarBinary == "" || opts.UpstreamURL == "" {
+		return "", fmt.Errorf("agentcfg: SidecarBinary and UpstreamURL are required")
+	}
+
+	info, err := os.Stat(opts.TemplateAgentDir)
+	if err != nil || !info.IsDir() {
+		return "", fmt.Errorf("agentcfg: template agent dir %q is not usable: %w",
+			opts.TemplateAgentDir, err)
+	}
+	for _, f := range requiredTemplateFiles {
+		if _, err := os.Stat(filepath.Join(opts.TemplateAgentDir, f)); err != nil {
+			return "", fmt.Errorf("agentcfg: template is missing required file %q: %w", f, err)
+		}
+	}
+
+	agentDir := filepath.Join(opts.WorkRoot, opts.SessionID, "agent")
+	if err := os.MkdirAll(agentDir, 0o700); err != nil {
+		return "", fmt.Errorf("agentcfg: mkdir %q: %w", agentDir, err)
+	}
+
+	for _, f := range append(append([]string{}, requiredTemplateFiles...), optionalTemplateFiles...) {
+		if err := copyIfExists(filepath.Join(opts.TemplateAgentDir, f), filepath.Join(agentDir, f)); err != nil {
+			return "", err
+		}
+	}
+
+	if err := writeMCPConfig(agentDir, opts); err != nil {
+		return "", err
+	}
+	return agentDir, nil
+}
+
+// copyIfExists 复制文件（存在则覆盖；不存在则跳过）。
+func copyIfExists(src, dst string) error {
+	data, err := os.ReadFile(src)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("agentcfg: read %q: %w", src, err)
+	}
+	if err := os.WriteFile(dst, data, 0o600); err != nil {
+		return fmt.Errorf("agentcfg: write %q: %w", dst, err)
+	}
+	return nil
+}
+
+// Env 返回该 engine 需要的环境变量。
+//
+// pi 用 PI_CODING_AGENT_DIR，codex 用 CODEX_HOME。
+func Env(agentDir, engineName string) map[string]string {
+	switch engineName {
+	case "codex":
+		return map[string]string{"CODEX_HOME": agentDir}
+	default:
+		return map[string]string{"PI_CODING_AGENT_DIR": agentDir}
+	}
+}
+
+// mcpServerName 写进 mcp.json 的 server 名。
+//
+// pi 限制：只允许字母/数字/_/-，且不同 server 名仅 _ 与 - 不同视为同名。
+const mcpServerName = "aibridge"
+
+type mcpConfigFile struct {
+	MCPServers map[string]mcpServerEntry `json:"mcpServers"`
+}
+
+type mcpServerEntry struct {
+	Command     string   `json:"command"`
+	Args        []string `json:"args"`
+	Exposure    string   `json:"exposure"`
+	Description string   `json:"description"`
+}
+
+// writeMCPConfig 写入 mcp.json。
+//
+// 关键：exposure 必须是 "direct"。
+// 实测确认默认的 "codemode" 不会把工具声明给模型 —— 模型完全看不到它们，
+// 且 `pi mcp list` 仍显示连接正常，极难排查。
+func writeMCPConfig(agentDir string, opts Options) error {
+	cfg := mcpConfigFile{
+		MCPServers: map[string]mcpServerEntry{
+			mcpServerName: {
+				Command: opts.SidecarBinary,
+				Args: []string{
+					"mcp-proxy",
+					"--session", opts.SessionID,
+					"--upstream", opts.UpstreamURL,
+				},
+				Exposure:    "direct",
+				Description: "AI-Bridge page tools: read and operate the user's current page",
+			},
+		},
+	}
+	b, err := json.MarshalIndent(cfg, "", "  ")
+	if err != nil {
+		return fmt.Errorf("agentcfg: marshal mcp.json: %w", err)
+	}
+	path := filepath.Join(agentDir, "mcp.json")
+	if err := os.WriteFile(path, b, 0o600); err != nil {
+		return fmt.Errorf("agentcfg: write mcp.json: %w", err)
+	}
+	return nil
+}

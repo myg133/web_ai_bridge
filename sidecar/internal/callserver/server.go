@@ -10,10 +10,12 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
+	"github.com/aibridge/ai-bridge/sidecar/internal/agentcfg"
 	"github.com/aibridge/ai-bridge/sidecar/internal/engine"
 	"github.com/aibridge/ai-bridge/sidecar/internal/runmanager"
 )
@@ -26,6 +28,12 @@ type Server struct {
 	// defaultEngine 在请求未指定引擎时使用。
 	defaultEngine string
 
+	// M6.3：每会话 agent 配置
+	workRoot         string
+	templateAgentDir string
+	sidecarBinary    string
+	frameworkMCPBase string
+
 	requests atomic.Int64
 }
 
@@ -35,16 +43,35 @@ type Options struct {
 	Manager       *runmanager.Manager
 	Registry      *engine.Registry
 	DefaultEngine string
+
+	// M6.3：MCP 集成。四者齐全时才启用；
+	// 缺任一项则 agent 拿不到页面工具（但对话仍可用）。
+	WorkRoot         string
+	TemplateAgentDir string
+	SidecarBinary    string
+	FrameworkMCPBase string
 }
 
 // New 创建 Server。
 func New(opts Options) *Server {
 	return &Server{
-		log:           opts.Log,
-		manager:       opts.Manager,
-		registry:      opts.Registry,
-		defaultEngine: opts.DefaultEngine,
+		log:              opts.Log,
+		manager:          opts.Manager,
+		registry:         opts.Registry,
+		defaultEngine:    opts.DefaultEngine,
+		workRoot:         opts.WorkRoot,
+		templateAgentDir: opts.TemplateAgentDir,
+		sidecarBinary:    opts.SidecarBinary,
+		frameworkMCPBase: opts.FrameworkMCPBase,
 	}
+}
+
+// WorkRoot 返回工作根目录（测试用）。
+func (s *Server) WorkRoot() string { return s.workRoot }
+
+// mcpEnabled 报告是否启用了 MCP 集成。
+func (s *Server) mcpEnabled() bool {
+	return s.templateAgentDir != "" && s.frameworkMCPBase != "" && s.sidecarBinary != ""
 }
 
 // Handler 返回 HTTP 处理器。
@@ -113,14 +140,41 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 准备该会话的 agent 配置目录（含 mcp.json），使 agent 一启动
+	// 就能拿到该会话的页面工具。失败时返回 503：缺凭证/模板会让
+	// agent 完全不可用，早失败好过晚。
+	var runEnv map[string]string
+	var runWorkDir string
+	if s.mcpEnabled() {
+		upstream := fmt.Sprintf("%s/mcp/%s", strings.TrimSuffix(s.frameworkMCPBase, "/"), req.SessionID)
+		agentDir, err := agentcfg.Prepare(agentcfg.Options{
+			WorkRoot:         s.workRoot,
+			SessionID:        req.SessionID,
+			TemplateAgentDir: s.templateAgentDir,
+			SidecarBinary:    s.sidecarBinary,
+			UpstreamURL:      upstream,
+		})
+		if err != nil {
+			s.log.Error("prepare agent config failed", "err", err, "session", req.SessionID)
+			http.Error(w, "agent config unavailable: "+err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		runEnv = agentcfg.Env(agentDir, engineName)
+		// agent 的 cwd 用会话目录（不是 agent 目录），
+		// 使 pi 的会话查找落在稳定的路径上（实测：换 cwd 会丢历史）。
+		runWorkDir = filepath.Join(s.workRoot, req.SessionID)
+	} else {
+		runWorkDir = workDir()
+	}
+
 	// 先启动 run。失败时还没开始写 SSE，可以返回普通 HTTP 错误码。
 	events, run, err := s.manager.Start(r.Context(), runmanager.StartRequest{
 		SessionID:    req.SessionID,
 		UserID:       req.UserID,
 		EngineName:   engineName,
 		Prompt:       buildPrompt(req),
-		WorkDir:      workDir(),
-		Env:          nil,
+		WorkDir:      runWorkDir,
+		Env:          runEnv,
 		AgentSession: req.AgentSession,
 		Registry:     s.registry,
 	})

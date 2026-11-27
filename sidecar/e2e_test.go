@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -251,4 +252,116 @@ func readJSON(t *testing.T, ctx context.Context, c *websocket.Conn) map[string]a
 		t.Fatal(err)
 	}
 	return out
+}
+
+// TestAgentCallsFrameworkToolViaMCPProxy 是全链路验收：
+// 假 agent 经 sidecar 的 mcp-proxy 调用框架的页面工具。
+func TestAgentCallsFrameworkToolViaMCPProxy(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// 凭证模板
+	tmpl := t.TempDir()
+	for _, f := range []string{"auth.json", "models.json", "settings.json"} {
+		if err := os.WriteFile(filepath.Join(tmpl, f), []byte(`{}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sidecarBin := buildSidecarBinary(t)
+
+	// 起框架。同一个实例既提供 /mcp/{sessionId}，也承载 WS 会话 ——
+	// 必须是同一个，否则 MCP 请求找不到 WS 上建立的会话。
+	fw := server.NewServer(discard, server.Config{})
+	fwTS := httptest.NewServer(fw.Handler())
+	defer fwTS.Close()
+
+	// 起 sidecar，engine 用 toolagent
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"toolagent": {Command: toolAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(discard, runmanager.Limits{TurnTimeout: 40 * time.Second})
+	callSrv := callserver.New(callserver.Options{
+		Log: discard, Manager: mgr, Registry: reg, DefaultEngine: "toolagent",
+		WorkRoot:         t.TempDir(),
+		TemplateAgentDir: tmpl,
+		SidecarBinary:    sidecarBin,
+		FrameworkMCPBase: fwTS.URL,
+	})
+	sidecarTS := httptest.NewServer(callSrv.Handler())
+	defer sidecarTS.Close()
+
+	// 把 sidecar 接进同一个框架实例（ChatRelay 公开，可直接 SetHandler）
+	fw.ChatRelay().SetHandler(server.NewRemoteChatHandler(sidecarTS.URL + "/chat/turn"))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+
+	conn := dial(t, ctx, fwTS.URL)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+
+	writeJSON(t, ctx, conn, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readJSON(t, ctx, conn)
+
+	writeJSON(t, ctx, conn, map[string]any{"type": "chat.message", "text": "操作页面"})
+
+	var text strings.Builder
+	var done bool
+	for !done {
+		msg := readJSON(t, ctx, conn)
+		switch msg["type"] {
+		case "chat.delta":
+			if s, ok := msg["text"].(string); ok {
+				text.WriteString(s)
+			}
+		case "chat.done":
+			done = true
+		case "chat.error":
+			t.Fatalf("chat error: %v", msg["message"])
+		}
+	}
+
+	got := text.String()
+	if !strings.Contains(got, "CALLED") {
+		t.Fatalf("agent did not call a framework tool: %q", got)
+	}
+	if !strings.Contains(got, "list_pages") && !strings.Contains(got, "read_page") {
+		t.Fatalf("expected list_pages/read_page to be called, got %q", got)
+	}
+}
+
+// buildSidecarBinary 编译 sidecar 二进制（mcp.json 的 command 需要真实可执行文件）。
+func buildSidecarBinary(t *testing.T) string {
+	t.Helper()
+	out := filepath.Join(t.TempDir(), "sidecar")
+	if runtime.GOOS == "windows" {
+		out += ".exe"
+	}
+	cmd := exec.Command("go", "build", "-o", out, "./cmd/sidecar")
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build sidecar: %v\n%s", err, b)
+	}
+	return out
+}
+
+func toolAgentPath(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "testdata", "toolagent.exe")
+	if runtime.GOOS != "windows" {
+		bin = filepath.Join(root, "testdata", "toolagent")
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("toolagent not built: go build -o testdata/toolagent%s ./internal/testagent/toolagent",
+			map[bool]string{true: ".exe", false: ""}[runtime.GOOS == "windows"])
+	}
+	return bin
 }

@@ -3,6 +3,8 @@ package config
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -30,6 +32,22 @@ type ServerConfig struct {
 	CallAddr      string `yaml:"call_addr"`
 	AdminAddr     string `yaml:"admin_addr"`
 	AdminTokenEnv string `yaml:"admin_token_env"`
+
+	// WorkRoot 是每会话工作目录的根（放置 agent 配置）。
+	WorkRoot string `yaml:"work_root"`
+
+	// TemplateAgentDir 是「凭证 + 模型配置」模板目录。
+	// 为每个会话从中复制一份到隔离目录，再写入 mcp.json。
+	// 留空则不做 MCP 集成（agent 拿不到页面工具）。
+	TemplateAgentDir string `yaml:"template_agent_dir"`
+
+	// FrameworkMCPBase 是框架的 MCP 根地址（如 http://localhost:8080）。
+	// 实际 URL 拼成 {base}/mcp/{sessionId}。
+	FrameworkMCPBase string `yaml:"framework_mcp_base"`
+
+	// SidecarBinary 是 sidecar 自身可执行文件路径（写进 agent 的 mcp.json）。
+	// 省略时尝试 os.Executable()。
+	SidecarBinary string `yaml:"sidecar_binary"`
 }
 
 // LimitsConfig 是并发与时长约束。
@@ -78,6 +96,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Server.AdminAddr == "" {
 		c.Server.AdminAddr = defaultAdminAddr
+	}
+	if c.Server.WorkRoot == "" {
+		c.Server.WorkRoot = filepath.Join(os.TempDir(), "ai-bridge-sidecar")
 	}
 	if c.Limits.TurnTimeoutSec <= 0 {
 		c.Limits.TurnTimeout = defaultTimeout
