@@ -1,0 +1,150 @@
+// Package config 解析 sidecar 的 YAML 配置。
+package config
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	defaultCallAddr   = ":9100"
+	defaultAdminAddr  = "127.0.0.1:9101"
+	defaultTimeout    = 300 * time.Second
+	defaultKillGrace  = 2 * time.Second
+	defaultConcurrent = 20
+	defaultPerEngine  = 10
+)
+
+// Config 是 sidecar 的完整配置。
+type Config struct {
+	Server  ServerConfig            `yaml:"server"`
+	Limits  LimitsConfig            `yaml:"limits"`
+	Engines map[string]EngineConfig `yaml:"engines"`
+}
+
+// ServerConfig 是监听地址等。
+type ServerConfig struct {
+	CallAddr      string `yaml:"call_addr"`
+	AdminAddr     string `yaml:"admin_addr"`
+	AdminTokenEnv string `yaml:"admin_token_env"`
+}
+
+// LimitsConfig 是并发与时长约束。
+//
+// TurnTimeout 与 KillGrace 由秒/毫秒字段派生，不直接从 YAML 读 Duration，
+// 避免使用者写 `300s` 这类 Go 专有格式。
+type LimitsConfig struct {
+	MaxConcurrentTotal     int `yaml:"max_concurrent_total"`
+	MaxConcurrentPerEngine int `yaml:"max_concurrent_per_engine"`
+	MaxOutputLines         int `yaml:"max_output_lines"`
+	MaxLineBytes           int `yaml:"max_line_bytes"`
+
+	// 派生字段
+	TurnTimeout time.Duration `yaml:"-"`
+	KillGrace   time.Duration `yaml:"-"`
+
+	TurnTimeoutSec int `yaml:"turn_timeout_seconds"`
+	KillGraceMs    int `yaml:"kill_grace_ms"`
+}
+
+// EngineConfig 描述一种 agent 的启动方式。
+type EngineConfig struct {
+	Command    string            `yaml:"command"`
+	Args       []string          `yaml:"args"`
+	ResumeArgs []string          `yaml:"resume_args"`
+	Parser     string            `yaml:"parser"`
+	Env        map[string]string `yaml:"env"`
+}
+
+// Parse 解析 YAML 并填充默认值、执行校验。
+func Parse(raw []byte) (*Config, error) {
+	var cfg Config
+	if err := yaml.Unmarshal(raw, &cfg); err != nil {
+		return nil, fmt.Errorf("parse yaml: %w", err)
+	}
+	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.Server.CallAddr == "" {
+		c.Server.CallAddr = defaultCallAddr
+	}
+	if c.Server.AdminAddr == "" {
+		c.Server.AdminAddr = defaultAdminAddr
+	}
+	if c.Limits.TurnTimeoutSec <= 0 {
+		c.Limits.TurnTimeout = defaultTimeout
+	} else {
+		c.Limits.TurnTimeout = time.Duration(c.Limits.TurnTimeoutSec) * time.Second
+	}
+	if c.Limits.KillGraceMs <= 0 {
+		c.Limits.KillGrace = defaultKillGrace
+	} else {
+		c.Limits.KillGrace = time.Duration(c.Limits.KillGraceMs) * time.Millisecond
+	}
+	if c.Limits.MaxConcurrentTotal <= 0 {
+		c.Limits.MaxConcurrentTotal = defaultConcurrent
+	}
+	if c.Limits.MaxConcurrentPerEngine <= 0 {
+		c.Limits.MaxConcurrentPerEngine = defaultPerEngine
+	}
+	if c.Limits.MaxOutputLines <= 0 {
+		c.Limits.MaxOutputLines = 10000
+	}
+	if c.Limits.MaxLineBytes <= 0 {
+		c.Limits.MaxLineBytes = 1 << 20
+	}
+}
+
+// knownParsers 必须与 engine.parserFactory 支持的集合一致。
+//
+// 保持不变式：配置校验通过 ⇒ 一定能加载成功。
+// 新增 parser 时两处同时改。
+var knownParsers = map[string]bool{
+	"pi": true, "codex": true, "raw_text": true,
+}
+
+func (c *Config) validate() error {
+	if len(c.Engines) == 0 {
+		return fmt.Errorf("config: at least one engine is required")
+	}
+	for name, e := range c.Engines {
+		if e.Command == "" {
+			return fmt.Errorf("config: engine %q has no command", name)
+		}
+		if len(e.Args) == 0 {
+			return fmt.Errorf("config: engine %q has no args", name)
+		}
+		if !containsPlaceholder(e.Args, "{{prompt}}") {
+			return fmt.Errorf("config: engine %q args must contain {{prompt}}", name)
+		}
+		if len(e.ResumeArgs) > 0 {
+			if !containsPlaceholder(e.ResumeArgs, "{{prompt}}") {
+				return fmt.Errorf("config: engine %q resume_args must contain {{prompt}}", name)
+			}
+			if !containsPlaceholder(e.ResumeArgs, "{{session_id}}") {
+				return fmt.Errorf("config: engine %q resume_args must contain {{session_id}}", name)
+			}
+		}
+		if !knownParsers[e.Parser] {
+			return fmt.Errorf("config: engine %q has unknown parser %q", name, e.Parser)
+		}
+	}
+	return nil
+}
+
+func containsPlaceholder(args []string, ph string) bool {
+	for _, a := range args {
+		if strings.Contains(a, ph) {
+			return true
+		}
+	}
+	return false
+}
