@@ -101,6 +101,12 @@ func (c *Catalog) Expose(sess *ConversationSession) []ExposedTool {
 	for _, g := range groups {
 		suffixAll := len(g.tools) > 1 || serverNames[g.base]
 		for _, et := range g.tools {
+			// 信任度不足的工具不暴露给模型。
+			// 理由：让模型看到但调不了，它会反复重试并浪费回合；
+			// 干脆不可见，模型就会改用当前允许的手段（如只做指引）。
+			if !sess.TrustLevel.Allows(et.Spec.EffectiveMinTrust()) {
+				continue
+			}
 			if suffixAll {
 				et.ToolName = fmt.Sprintf("%s@%s", g.base, et.PageID)
 			}

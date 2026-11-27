@@ -26,9 +26,21 @@ func (h *Hub) newConversation(siteID, userID string) *core.ConversationSession {
 	// 不继承会导致切换对话后工具调用丢失凭证（静默降权）。
 	key := siteID + "|" + userID
 	if oldID, ok := h.active[key]; ok {
-		if old, ok := h.sessions[oldID]; ok && old.Credentials != nil {
-			sess.Credentials = old.Credentials
+		if old, ok := h.sessions[oldID]; ok {
+			if old.Credentials != nil {
+				sess.Credentials = old.Credentials
+			}
+			// 信任度沿用：用户对新对话的授权预期与当前对话一致，
+			// 重置为默认值会让用户困惑（「刚才还能提交，怎么现在不行了」）。
+			sess.TrustLevel = old.TrustLevel
 		}
+	}
+	if sess.TrustLevel == 0 {
+		d := h.defaultTrust
+		if d == 0 {
+			d = core.TrustAssist
+		}
+		sess.TrustLevel = d.Clamp()
 	}
 
 	h.sessions[sess.ID] = sess

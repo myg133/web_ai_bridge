@@ -29,6 +29,14 @@ type Config struct {
 	// 支持 coder/websocket 的模式语法（如 "acme.com"、"*.acme.com"）。
 	AllowedOrigins []string
 
+	// DefaultTrustLevel 是新会话的默认信任度。0 表示 core.TrustAssist。
+	DefaultTrustLevel core.TrustLevel
+
+	// MaxTrustLevel 是允许的最高信任度（站点策略上限）。
+	// 0 表示 core.TrustAct（不额外限制）。
+	// 客户端声明的信任度会被收敛到 [1, MaxTrustLevel]。
+	MaxTrustLevel core.TrustLevel
+
 	// Auditor 是审计日志输出。为 nil 时不记录（仅保留指标）。
 	// 默认实现见 NewSlogAuditor。
 	Auditor Auditor
@@ -70,6 +78,7 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 	if cfg.Auditor != nil {
 		hub.SetAuditor(cfg.Auditor)
 	}
+	hub.SetTrustPolicy(cfg.DefaultTrustLevel, cfg.MaxTrustLevel)
 
 	mux := http.NewServeMux()
 	mux.Handle("/ws", NewWSHandlerWithOrigins(log, hub, cfg.AllowedOrigins))

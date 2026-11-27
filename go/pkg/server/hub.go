@@ -42,6 +42,10 @@ type Hub struct {
 	// 可观测性
 	metrics *Metrics
 	auditor Auditor
+
+	// 信任度策略
+	defaultTrust core.TrustLevel
+	maxTrust     core.TrustLevel
 }
 
 // ToolSetNotifier 在工具表变化时通知 MCP 连接推送 list_changed。
@@ -112,6 +116,43 @@ func NewHubWithTimeout(log *slog.Logger, reg *core.Registry, notifier ToolSetNot
 	h.catalog = core.NewCatalog(reg, h)
 	h.exec = core.NewExecutor(h.catalog, h, h, toolTimeout)
 	return h
+}
+
+// SetTrustPolicy 设置信任度策略。
+//
+// defaultLevel 用于新会话；maxLevel 是客户端可请求的最高值
+// （0 表示不限制 = TrustAct）。
+func (h *Hub) SetTrustPolicy(defaultLevel, maxLevel core.TrustLevel) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if defaultLevel == 0 {
+		defaultLevel = core.TrustAssist
+	}
+	if maxLevel == 0 {
+		maxLevel = core.TrustAct
+	}
+	h.defaultTrust = defaultLevel.Clamp()
+	h.maxTrust = maxLevel.Clamp()
+}
+
+// clampTrust 把请求的信任度收敛到 [1, maxTrust]。
+func (h *Hub) clampTrust(requested core.TrustLevel) core.TrustLevel {
+	max := h.maxTrust
+	if max == 0 {
+		max = core.TrustAct
+	}
+	if requested == 0 {
+		d := h.defaultTrust
+		if d == 0 {
+			d = core.TrustAssist
+		}
+		return d.Clamp()
+	}
+	level := requested.Clamp()
+	if level > max {
+		return max
+	}
+	return level
 }
 
 // SetNotifier 注入工具表变化通知器（在 MCP 层创建后调用）。
@@ -235,12 +276,17 @@ func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.Conve
 		}
 	}
 	now := time.Now()
+	d := h.defaultTrust
+	if d == 0 {
+		d = core.TrustAssist
+	}
 	s := &core.ConversationSession{
-		ID:        core.NewID(),
-		SiteID:    siteID,
-		UserID:    userID,
-		CreatedAt: now,
-		UpdatedAt: now,
+		ID:         core.NewID(),
+		SiteID:     siteID,
+		UserID:     userID,
+		CreatedAt:  now,
+		UpdatedAt:  now,
+		TrustLevel: d.Clamp(),
 	}
 	h.sessions[s.ID] = s
 	h.active[key] = s.ID

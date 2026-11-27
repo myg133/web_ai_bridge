@@ -245,6 +245,8 @@ func serverToolForTest() *core.ToolSpec {
 	return &core.ToolSpec{
 		Name:        "order.query",
 		Description: "按订单号查询订单",
+		// 只读查询：guide 信任度即可调用（否则默认 assist 会拦住）
+		Annotations: &core.Annotations{ReadOnlyHint: true},
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": map[string]any{"id": map[string]any{"type": "string"}},

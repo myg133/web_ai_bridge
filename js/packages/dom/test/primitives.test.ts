@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HandleTable } from '../src/handle';
-import { click, fill, read, scroll, select } from '../src/primitives';
+import { clearHighlights, click, fill, highlight, read, scroll, select } from '../src/primitives';
 import { scanInteractive } from '../src/scanner';
 
 function mkTable() {
@@ -115,5 +115,77 @@ describe('primitives', () => {
     const out = scroll(table, 'h1');
     expect(out.ok).toBe(true);
     expect(spy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('highlight（指引）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('画出一个不拦截点击的覆盖层', () => {
+    document.body.innerHTML = `<button id="b">提交</button>`;
+    const table = mkTable();
+
+    const out = highlight(table, 'h1', '点这里');
+    expect(out.ok).toBe(true);
+
+    const overlay = document.querySelector('[data-ai-highlight]') as HTMLElement;
+    expect(overlay).toBeTruthy();
+    expect(overlay.style.pointerEvents).toBe('none'); // 关键：不挡用户
+    expect(overlay.textContent).toBe('点这里');
+  });
+
+  it('不修改页面结构（只加浮层）', () => {
+    document.body.innerHTML = `<button id="b">提交</button>`;
+    const table = mkTable();
+    const before = document.body.innerHTML;
+
+    highlight(table, 'h1');
+    // 原按钮仍在，未被替换或包裹
+    expect(document.getElementById('b')).toBeTruthy();
+    expect(document.body.innerHTML.startsWith(before)).toBe(true);
+  });
+
+  it('指引后业务事件仍可触发（不改状态）', () => {
+    document.body.innerHTML = `<button id="b">提交</button>`;
+    const clicked = vi.fn();
+    document.getElementById('b')!.addEventListener('click', clicked);
+    const table = mkTable();
+
+    highlight(table, 'h1');
+    // 模拟用户点击（浮层 pointer-events:none，不拦截）
+    document.getElementById('b')!.click();
+    expect(clicked).toHaveBeenCalledTimes(1);
+  });
+
+  it('clearHighlights 移除全部覆盖层', () => {
+    document.body.innerHTML = `<button>a</button><button>b</button>`;
+    const table = mkTable();
+    highlight(table, 'h1');
+    highlight(table, 'h2');
+    expect(document.querySelectorAll('[data-ai-highlight]')).toHaveLength(2);
+
+    clearHighlights();
+    expect(document.querySelectorAll('[data-ai-highlight]')).toHaveLength(0);
+  });
+
+  it('无效 handle 返回 INVALID_HANDLE', () => {
+    const table = mkTable();
+    const out = highlight(table, 'h999');
+    expect(out.ok).toBe(false);
+    expect(out.error?.code).toBe('INVALID_HANDLE');
+  });
+
+  it('durationMs 到期后自动移除', async () => {
+    vi.useFakeTimers();
+    document.body.innerHTML = `<button>b</button>`;
+    const table = mkTable();
+    highlight(table, 'h1', undefined, 100);
+    expect(document.querySelectorAll('[data-ai-highlight]')).toHaveLength(1);
+
+    vi.advanceTimersByTime(150);
+    expect(document.querySelectorAll('[data-ai-highlight]')).toHaveLength(0);
+    vi.useRealTimers();
   });
 });

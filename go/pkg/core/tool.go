@@ -31,6 +31,12 @@ type ToolSpec struct {
 	Scope       Scope          `json:"scope"`
 	InputSchema map[string]any `json:"inputSchema"`
 	Annotations *Annotations   `json:"annotations,omitempty"`
+	// MinTrust 是执行该工具所需的最低信任度。
+	//
+	// 由工具自身声明，不是框架猜的 —— 这样 order.submit 永远是 TrustAct，
+	// 不因站点把默认信任度调宽松而被误放行。0 表示未指定，由
+	// EffectiveMinTrust() 按 scope 与 annotations 推断。
+	MinTrust TrustLevel `json:"minTrust,omitempty"`
 	// TimeoutMs 覆盖该工具的默认执行超时（毫秒）。0 表示使用框架默认值。
 	TimeoutMs int `json:"timeoutMs,omitempty"`
 
@@ -48,6 +54,31 @@ type ToolCtx struct {
 	UserID      string
 	PageID      string
 	Credentials *Credentials
+}
+
+// EffectiveMinTrust 返回该工具实际要求的最低信任度。
+//
+// 推断规则（MinTrust 未显式指定时）：
+//   - ReadOnlyHint        → TrustGuide
+//   - DestructiveHint     → TrustAct
+//   - 服务端工具           → TrustAct（可能产生任意副作用，无法自动判定）
+//   - 其余页面工具         → TrustAssist（可能修改页面状态但未必提交）
+func (s *ToolSpec) EffectiveMinTrust() TrustLevel {
+	if s.MinTrust != 0 {
+		return s.MinTrust.Clamp()
+	}
+	if s.Annotations != nil {
+		if s.Annotations.DestructiveHint {
+			return TrustAct
+		}
+		if s.Annotations.ReadOnlyHint {
+			return TrustGuide
+		}
+	}
+	if s.Scope == ScopeServer {
+		return TrustAct
+	}
+	return TrustAssist
 }
 
 // Clone 返回一份不共享底层数组的副本，供 Catalog 安全地附加字段。
