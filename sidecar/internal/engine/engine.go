@@ -33,6 +33,12 @@ type Engine interface {
 
 	// Parser 返回该 engine 的事件解析器。
 	Parser() Parser
+
+	// CanResume 报告该 engine 是否支持「按会话 id 恢复」。
+	//
+	// 支持时 sidecar 只发送本轮文本（历史由 agent 自己维护）；
+	// 不支持时把完整历史拼进 prompt 重放。
+	CanResume() bool
 }
 
 // Parser 把 agent 的一行 stdout 解析为 0..N 个 ChatEvent。
@@ -82,6 +88,9 @@ func New(spec Spec) (Engine, error) {
 
 func (e *argvEngine) Name() string   { return e.spec.Name }
 func (e *argvEngine) Parser() Parser { return e.parser }
+
+// CanResume 在配置了 resume_args 时为真。
+func (e *argvEngine) CanResume() bool { return len(e.spec.ResumeArgs) > 0 }
 
 // Build 构造 argv 与环境变量。
 //

@@ -343,3 +343,121 @@ func TestCallServerFailsFastOnBadTemplate(t *testing.T) {
 		t.Fatalf("status = %d, want 503", resp.StatusCode)
 	}
 }
+
+// TestResumeCapableEngineDoesNotReplayHistory 断言：
+// 支持 resume 的 engine 只收到本轮文本（历史由 agent 自己维护），
+// 否则同一段对话会在 agent 侧出现两遍。
+func TestResumeCapableEngineDoesNotReplayHistory(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := engine.NewRegistry()
+	// 配置了 resume_args => CanResume() == true
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"resumable": {
+			Command:    testAgentPath(t),
+			Args:       []string{"{{prompt}}"},
+			ResumeArgs: []string{"--resume", "{{session_id}}", "{{prompt}}"},
+			Parser:     "codex",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{TurnTimeout: 15 * time.Second})
+	srv := New(Options{Log: log, Manager: mgr, Registry: reg, DefaultEngine: "resumable"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	events := postTurn(t, ts.URL, map[string]any{
+		"SessionID": "s1",
+		"Text":      "第二轮",
+		"History": []map[string]any{
+			{"Role": "user", "Content": "第一轮的独特标记MARKER1"},
+			{"Role": "assistant", "Content": "好的"},
+			{"Role": "user", "Content": "第二轮"},
+		},
+	})
+
+	var text strings.Builder
+	for _, ev := range events {
+		if ev.Type == core.ChatEventDelta {
+			text.WriteString(ev.Text)
+		}
+	}
+	// 假 agent 回显它收到的 prompt。resume 分支的 prompt 位于最后一个 argv，
+	// 因此回显中应出现「第二轮」但不应出现历史标记 MARKER1。
+	if strings.Contains(text.String(), "MARKER1") {
+		t.Fatalf("history must NOT be replayed for resume-capable engines: %q", text.String())
+	}
+}
+
+// TestNonResumableEngineReplaysHistory 断言：
+// 不支持 resume 的 engine 仍靠重放历史维持上下文。
+func TestNonResumableEngineReplaysHistory(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := engine.NewRegistry()
+	// 未配置 resume_args => CanResume() == false
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"plain": {Command: testAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{TurnTimeout: 15 * time.Second})
+	srv := New(Options{Log: log, Manager: mgr, Registry: reg, DefaultEngine: "plain"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	events := postTurn(t, ts.URL, map[string]any{
+		"SessionID": "s1",
+		"Text":      "第二轮",
+		"History": []map[string]any{
+			{"Role": "user", "Content": "第一轮的独特标记MARKER2"},
+			{"Role": "user", "Content": "第二轮"},
+		},
+	})
+
+	var text strings.Builder
+	for _, ev := range events {
+		if ev.Type == core.ChatEventDelta {
+			text.WriteString(ev.Text)
+		}
+	}
+	if !strings.Contains(text.String(), "MARKER2") {
+		t.Fatalf("history must be replayed for non-resumable engines: %q", text.String())
+	}
+}
+
+// TestAgentSessionDefaultsToSessionID 断言未指定 AgentSession 时
+// 使用框架的 SessionID（确定性 id，无需映射）。
+func TestAgentSessionDefaultsToSessionID(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := engine.NewRegistry()
+	// 用一个会打印收到的参数的假 agent：复用 testagent 的 normal 模式回显 prompt，
+	// 但 AgentSession 需要从 argv 里体现 —— 这里用 resume_args 含 {{session_id}}，
+	// 若 AgentSession 有值，argv 会走 resume 分支。
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"resumable": {
+			Command:    testAgentPath(t),
+			Args:       []string{"NEW"},
+			ResumeArgs: []string{"{{session_id}}", "{{prompt}}"},
+			Parser:     "codex",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{TurnTimeout: 15 * time.Second})
+	srv := New(Options{Log: log, Manager: mgr, Registry: reg, DefaultEngine: "resumable"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	events := postTurn(t, ts.URL, map[string]any{"SessionID": "conv-abc", "Text": "hi"})
+
+	var text strings.Builder
+	for _, ev := range events {
+		if ev.Type == core.ChatEventDelta {
+			text.WriteString(ev.Text)
+		}
+	}
+	// resume 分支的第一参数是 session id；假 agent 会把它当 prompt 回显
+	if !strings.Contains(text.String(), "conv-abc") {
+		t.Fatalf("AgentSession should default to SessionID; got %q", text.String())
+	}
+}
