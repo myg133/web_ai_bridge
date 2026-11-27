@@ -1,6 +1,9 @@
 package core
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 // ChatEventType 是对话回合中事件流的类型。
 type ChatEventType string
@@ -58,6 +61,8 @@ type Turn struct {
 	Pages     []PageBrief
 	// Attachments 是本轮用户消息携带的附件。
 	Attachments []Attachment
+	// AgentBinding 是上回合 sidecar 回传的绑定；为空表示首次调用。
+	AgentBinding *AgentBinding
 }
 
 // ChatEvent 是回合事件流中的一项。
@@ -66,6 +71,24 @@ type ChatEvent struct {
 	Text       string        `json:"text,omitempty"`
 	StopReason StopReason    `json:"stopReason,omitempty"`
 	Message    string        `json:"message,omitempty"`
+	// Binding 非空时表示外部 agent 的会话绑定（M6.2 起使用）。
+	//
+	// 该事件只由框架消费（写入 ConversationSession），**不转发给浏览器** ——
+	// agent 的内部会话 id 不应暴露到前端。
+	Binding *AgentBinding `json:"binding,omitempty"`
+}
+
+// AgentBinding 记录会话绑定的外部 agent 上下文。
+//
+// 由 sidecar 在回合中回传，框架持久化并随每次 Turn 下发，
+// 使 sidecar 可以无状态（映射的真相在框架侧）。
+type AgentBinding struct {
+	// Engine 是 agent 类型（如 "pi" / "codex"）。
+	Engine string `json:"engine"`
+	// AgentSession 是 agent 自己的会话 id（用于 resume）。
+	AgentSession string `json:"agentSession"`
+	// BoundAt 是绑定建立时间。
+	BoundAt time.Time `json:"boundAt"`
 }
 
 // ChatHandler 由 Agent 应用实现，负责跑自己的 LLM loop。

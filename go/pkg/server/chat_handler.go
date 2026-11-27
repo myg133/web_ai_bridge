@@ -59,6 +59,15 @@ func (h *WSHandler) startChatTurn(c *conn, in *Inbound) {
 	// handler 内部很可能同步调用 agent.Client.CallTool，而工具执行结果
 	// 需要 WS 读循环投递 tool.result。若在读循环里同步调用，就会死锁。
 	go func() {
+		// agent 实现可能 panic（LLM 库、JSON 解析、第三方 SDK 等）。
+		// 没有 recover 时一个用户的崩溃会导致整个进程退出、所有用户断线。
+		defer func() {
+			if rec := recover(); rec != nil {
+				h.log.Error("chat handler panicked",
+					"err", fmt.Sprint(rec), "session", sessionID, "turn", turnID)
+				h.replyChatError(c, turnID, "internal error in chat handler")
+			}
+		}()
 		// 注销必须放在回合结束时：若在 startChatTurn 返回时就注销，
 		// 回合跑在 goroutine 里，连接关闭将再也无法取消它。
 		defer stopWatch()

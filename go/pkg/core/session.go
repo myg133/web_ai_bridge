@@ -38,6 +38,9 @@ type ConversationSession struct {
 	ActivePage  string
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+	// AgentBinding 是该会话绑定的外部 agent 上下文（M6）。
+	// 由框架持有，sidecar 无状态。
+	AgentBinding *AgentBinding
 }
 
 // AppendHistory 追加一条历史消息并更新时间戳。

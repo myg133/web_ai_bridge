@@ -130,6 +130,17 @@ func (h *Hub) Registry() *core.Registry { return h.reg }
 // Catalog 暴露工具表渲染器。
 func (h *Hub) Catalog() *core.Catalog { return h.catalog }
 
+// Sessions 返回所有会话的快照（供测试与管理用）。
+func (h *Hub) Sessions() map[string]*core.ConversationSession {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make(map[string]*core.ConversationSession, len(h.sessions))
+	for k, v := range h.sessions {
+		out[k] = v
+	}
+	return out
+}
+
 // Session 实现 core.SessionStore。
 func (h *Hub) Session(sessionID string) (*core.ConversationSession, bool) {
 	h.mu.RLock()
