@@ -442,32 +442,88 @@ sidecar mcp-proxy
 - 可选：过滤掉不允许该 agent 用的工具（第一版不做）
 - 记录每次 `tools/call` 耗时（供管理面观察）
 
-### 7.3 各 engine 的 MCP 配置
+### 7.3 各 engine 的 MCP 配置（实测修正）
 
-**pi**：写 `{workdir}/.pi/mcp.json`
+**实测结论（2026-11-27）**：不能写项目级 `.pi/mcp.json`。
 
-```json
-{
-  "mcpServers": {
-    "ai-bridge": {
-      "command": "sidecar",
-      "args": ["mcp-proxy", "--session", "<sid>", "--upstream", "<url>"]
-    }
-  }
-}
+```
+Warning: .pi/mcp.json is ignored because the project is not trusted.
 ```
 
-**codex**：写 `{workdir}/.codex/config.toml`（或用 `-c` 覆盖）
+项目配置需要 **project trust**，sidecar 无法在非交互模式下提供。必须用
+`PI_CODING_AGENT_DIR` 指向一个**每 run 隔离的 user-level agent 目录**。
+
+#### pi 的正确配置方式
+
+```go
+// sidecar 为每个会话准备隔离的 agent 目录
+agentDir := filepath.Join(workRoot, sessionID, "agent")
+os.MkdirAll(agentDir, 0o700)
+
+// 1) 从模板复制凭证与模型配置（缺一不可，否则模型不可用）
+for _, f := range []string{"auth.json", "models.json", "models.yaml", "models-store.json", "settings.json"} {
+    copyIfExists(filepath.Join(templateAgentDir, f), filepath.Join(agentDir, f))
+}
+
+// 2) 写入 mcp.json —— exposure 必须是 direct
+writeJSON(filepath.Join(agentDir, "mcp.json"), map[string]any{
+    "mcpServers": map[string]any{
+        "aibridge": map[string]any{
+            "command":     sidecarBinary,
+            "args":        []string{"mcp-proxy", "--session", sessionID, "--upstream", upstreamURL},
+            "exposure":    "direct",   // ← 默认是 codemode，模型看不到工具
+            "description": "AI-Bridge page tools",
+        },
+    },
+})
+
+// 3) 通过环境变量传入
+env["PI_CODING_AGENT_DIR"] = agentDir
+```
+
+#### 两个必须避开的坑
+
+**坑 1：`exposure` 默认是 `codemode`**
+
+| exposure | 模型能否直接调用 |
+|---|---|
+| `codemode`（默认） | ❌ 只能通过 codemode 脚本，不在 function 列表里 |
+| `deferred` | ❌ 需先 `tool_search` |
+| **`direct`** | ✅ 像内置工具一样声明给模型 |
+| `hidden` | ❌ |
+
+**坑 2：不能用 `--tools` 参数限定工具集**
+
+```
+pi --tools read,bash ...   # ❌ 会把 MCP 工具排除在外
+```
+
+实测：加了 `--tools` 后，模型的原话是
+"There's an MCP server configured, but the MCP tool isn't in my available tool list.
+My function list only includes read and bash."
+
+#### 实测验证的调用链
+
+```
+模型调用 → toolName: "mcp__aibridge__greet"
+         → content: [{"type":"text","text":"HELLO-TOOL-RESULT:{\"name\":\"World\"}"}]
+         → isError: false, durationMs: 4
+```
+
+工具名格式为 `mcp__<server>__<tool>`，`<server>` 名只允许字母/数字/`_`/`-`。
+
+#### codex 的配置方式
+
+`CODEX_HOME` 指向隔离目录，写 `config.toml`：
 
 ```toml
-[mcp_servers.ai_bridge]
-command = "sidecar"
+[mcp_servers.aibridge]
+command = "<sidecar>"
 args = ["mcp-proxy", "--session", "<sid>", "--upstream", "<url>"]
 ```
 
-> 实现时以各 agent 的实际配置文件路径为准（pi 用 `$HOME/.pi` 或项目 `.pi`；
-> codex 用 `$CODEX_HOME` 或 `~/.codex`）。若无法可靠覆盖，退化为设置 `HOME` / `CODEX_HOME`
-> 到 workdir，使 agent 读到隔离的配置。
+**未实测**（M6.3 实现时验证）。codex 的默认审批策略是 `never`，
+需配合 `--dangerously-bypass-approvals-and-sandbox`（见 §6.2）。
 
 ---
 
@@ -735,6 +791,10 @@ sidecar/
    - 结论：`delta` 的粒度由 parser 决定；前端不应假设一定是逐字（codex 场景是整段蹦出）
    - 实测样本见 §16.1
 5. **stdio MCP 代理的并发**：一个 run 可能并发调多个工具，proxy 需支持 JSON-RPC 并发。
+6. ~~**pi 的 MCP 配置方式**~~ **已实测**：见 §7.3。要点：用 `PI_CODING_AGENT_DIR`
+   隔离、`exposure: direct`、不要传 `--tools`、复制凭证文件。
+7. **agent 配置目录的模板来源**：sidecar 需要一份「凭证 + 模型配置」的模板
+   （运维提供），每 run 从中复制。模板缺失时应在启动时**明确报错**而非运行期静默失败。
 
 ---
 
