@@ -12,23 +12,34 @@ import (
 	"errors"
 	"flag"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
+	"google.golang.org/grpc"
+
+	pb "github.com/aibridge/ai-bridge/sidecar/gen/agentmanagerv1"
+	"github.com/aibridge/ai-bridge/sidecar/internal/admin"
 	"github.com/aibridge/ai-bridge/sidecar/internal/callserver"
 	"github.com/aibridge/ai-bridge/sidecar/internal/config"
 	"github.com/aibridge/ai-bridge/sidecar/internal/engine"
 	"github.com/aibridge/ai-bridge/sidecar/internal/runmanager"
 )
 
+// Version 由构建时注入（-ldflags "-X main.Version=..."）；默认为开发版本。
+var Version = "0.1.0-dev"
+
 func main() {
 	// 子命令分发必须在 flag.Parse 之前：mcp-proxy 由 agent 进程启动，
 	// 走 stdio 协议，不接受主命令的参数。
 	if len(os.Args) > 1 && os.Args[1] == "mcp-proxy" {
 		os.Exit(runMCPProxy(os.Args[2:]))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "admin" {
+		os.Exit(runAdmin(os.Args[2:]))
 	}
 
 	cfgPath := flag.String("config", "sidecar.yaml", "path to sidecar config")
@@ -102,6 +113,29 @@ func main() {
 			"agents will not see page tools")
 	}
 
+	// 管理面（gRPC）。token 为空时服务仍启动，但所有 RPC 都会被拒绝 ——
+	// 这是有意的：忘配 token 不等于放开权限。
+	adminToken := ""
+	if envName := cfg.Server.AdminTokenEnv; envName != "" {
+		adminToken = os.Getenv(envName)
+	}
+	adminSrv := admin.New(admin.Options{
+		Log: log, Manager: mgr, Registry: reg, Version: Version,
+	})
+	adminLis, err := net.Listen("tcp", cfg.Server.AdminAddr)
+	if err != nil {
+		log.Error("admin listen failed", "addr", cfg.Server.AdminAddr, "err", err)
+		os.Exit(1)
+	}
+	grpcSrv := grpc.NewServer(grpc.UnaryInterceptor(admin.AuthInterceptor(adminToken)))
+	pb.RegisterAgentManagerServer(grpcSrv, adminSrv)
+	go func() {
+		log.Info("admin listening", "addr", cfg.Server.AdminAddr, "authRequired", adminToken != "")
+		if err := grpcSrv.Serve(adminLis); err != nil {
+			log.Error("admin serve failed", "err", err)
+		}
+	}()
+
 	srv := callserver.New(callserver.Options{
 		Log: log, Manager: mgr, Registry: reg, DefaultEngine: def,
 		WorkRoot:         cfg.Server.WorkRoot,
@@ -133,5 +167,6 @@ func main() {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
+	grpcSrv.GracefulStop()
 	log.Info("stopped")
 }

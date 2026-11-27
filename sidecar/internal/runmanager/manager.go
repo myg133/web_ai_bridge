@@ -205,3 +205,84 @@ func (m *Manager) ActiveCount() int {
 	defer m.mu.Unlock()
 	return m.total
 }
+
+// KillRun 终止指定 run。返回 false 表示该 run 不存在或已结束。
+func (m *Manager) KillRun(runID string) (bool, string) {
+	m.mu.Lock()
+	run, ok := m.runs[runID]
+	m.mu.Unlock()
+	if !ok {
+		return false, "run not found: " + runID
+	}
+	if !run.Kill() {
+		return false, "run already finished: " + runID
+	}
+	return true, "killed"
+}
+
+// Limits 返回当前限制（管理面回显用）。
+func (m *Manager) CurrentLimits() Limits {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.limits
+}
+
+// UpdateLimits 运行时调整限制，返回应用后的值。
+//
+// 只影响**后续**新建的 run：已在运行的 run 沿用启动时的超时。
+// 并发上限降低不会杀掉现有 run，只会拒绝新的。
+func (m *Manager) UpdateLimits(next LimitsPatch) Limits {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if next.MaxConcurrentTotal != nil && *next.MaxConcurrentTotal > 0 {
+		m.limits.MaxConcurrentTotal = *next.MaxConcurrentTotal
+	}
+	if next.MaxConcurrentPerEngine != nil && *next.MaxConcurrentPerEngine > 0 {
+		m.limits.MaxConcurrentPerEngine = *next.MaxConcurrentPerEngine
+	}
+	if next.TurnTimeoutSec != nil && *next.TurnTimeoutSec > 0 {
+		m.limits.TurnTimeout = time.Duration(*next.TurnTimeoutSec) * time.Second
+	}
+	return m.limits
+}
+
+// LimitsPatch 是 UpdateLimits 的输入（nil 表示不修改）。
+type LimitsPatch struct {
+	MaxConcurrentTotal     *int
+	MaxConcurrentPerEngine *int
+	TurnTimeoutSec         *int
+}
+
+// RunByID 返回指定 run 的快照。
+func (m *Manager) RunByID(runID string) (RunSnapshot, bool) {
+	m.mu.Lock()
+	run, ok := m.runs[runID]
+	m.mu.Unlock()
+	if !ok {
+		return RunSnapshot{}, false
+	}
+	return RunSnapshot{
+		RunID:     run.ID,
+		SessionID: run.SessionID,
+		Engine:    run.EngineName,
+		UserID:    run.UserID,
+		StartedAt: run.StartedAt,
+		PID:       run.PID(),
+		State:     string(run.State()),
+	}, true
+}
+
+// RunsForSession 返回指定会话的 run 快照（sessionID 为空时返回全部）。
+func (m *Manager) RunsForSession(sessionID string) []RunSnapshot {
+	all := m.Runs()
+	if sessionID == "" {
+		return all
+	}
+	out := all[:0]
+	for _, r := range all {
+		if r.SessionID == sessionID {
+			out = append(out, r)
+		}
+	}
+	return out
+}

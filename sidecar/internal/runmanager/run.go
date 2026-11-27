@@ -38,9 +38,41 @@ type Run struct {
 
 	parser engine.Parser
 
-	mu    sync.RWMutex
-	state RunState
-	pid   int
+	mu     sync.RWMutex
+	state  RunState
+	pid    int
+	cancel context.CancelFunc
+	// lastStderr 保留最后一行 stderr（诊断用）。
+	lastStderr string
+}
+
+// setCancel 记录取消函数，使 KillRun 可以终止该 run。
+func (r *Run) setCancel(c context.CancelFunc) {
+	r.mu.Lock()
+	r.cancel = c
+	r.mu.Unlock()
+}
+
+// Kill 请求终止该 run。返回 false 表示 run 已结束（无 cancel 可用）。
+func (r *Run) Kill() bool {
+	r.mu.Lock()
+	cancel := r.cancel
+	if cancel != nil {
+		r.state = StateStopping
+	}
+	r.mu.Unlock()
+	if cancel == nil {
+		return false
+	}
+	cancel()
+	return true
+}
+
+// LastStderr 返回该 run 的最后一行 stderr（诊断用）。
+func (r *Run) LastStderr() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.lastStderr
 }
 
 // State 返回当前状态（并发安全）。
@@ -105,6 +137,7 @@ func (r *Run) execute(ctx context.Context, cfg runConfig, out chan<- core.ChatEv
 
 	runCtx, cancel := context.WithTimeout(ctx, cfg.timeout)
 	defer cancel()
+	r.setCancel(cancel)
 
 	cmd := exec.CommandContext(runCtx, cfg.argv[0], cfg.argv[1:]...)
 	cmd.Dir = cfg.workDir
@@ -172,6 +205,9 @@ func (r *Run) execute(ctx context.Context, cfg runConfig, out chan<- core.ChatEv
 	<-readDone
 	waitErr := cmd.Wait()
 	lastStderr := <-stderrDone
+	r.mu.Lock()
+	r.lastStderr = lastStderr
+	r.mu.Unlock()
 
 	// 超时
 	if runCtx.Err() == context.DeadlineExceeded {

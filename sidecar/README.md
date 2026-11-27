@@ -115,3 +115,51 @@ go test ./...
 崩溃路径，测试不依赖真 LLM。
 
 端到端测试 `e2e_test.go` 把框架 + sidecar + 假 agent 真正串起来。
+
+## 管理面（M6.4）
+
+gRPC 服务，用于运维与管理端。**只做进程管理，不承载对话**。
+
+```bash
+# 启动 sidecar 时自动监听 admin_addr（默认 127.0.0.1:9101）
+SIDECAR_ADMIN_TOKEN=secret123 ./sidecar -config sidecar.yaml
+
+# 用内置 CLI 查询（也可作为管理端开发的参考实现）
+./sidecar admin health  --addr 127.0.0.1:9101 --token secret123
+./sidecar admin engines --addr 127.0.0.1:9101 --token secret123
+./sidecar admin runs    --addr 127.0.0.1:9101 --token secret123 [--session <id>]
+./sidecar admin kill    --addr 127.0.0.1:9101 --token secret123 --run <run-id>
+./sidecar admin set-limits --addr 127.0.0.1:9101 --token secret123 \
+    --total 33 --per-engine 10 --timeout 600
+```
+
+输出为 JSON，便于脚本或前端消费。
+
+### API 一览
+
+| RPC | 用途 |
+|---|---|
+| `ListEngines` | engine 列表 + 可用性 + 版本 + 当前负载 + 是否支持 resume |
+| `Health` | 健康、版本、活跃/累计 run 数、运行时长、并发上限 |
+| `ListRuns` | 进行中的 run（可按 session 过滤） |
+| `KillRun` | 强制终止（SIGTERM → 宽限 → SIGKILL） |
+| `UpdateConfig` | 运行时调整并发与超时（只影响后续 run） |
+
+proto 定义见 `proto/agentmanagerv1/agentmanager.proto`，重新生成：
+
+```bash
+./proto/gen.sh
+```
+
+### 鉴权
+
+所有 RPC 要求 `Authorization: Bearer <token>`。
+
+**token 为空时全部拒绝** —— 忘配 token 不等于放开权限。默认只监听
+`127.0.0.1`；对外暴露请用 mTLS 或置于内网。
+
+### 已知限制
+
+- 没有 `StreamLogs`（看 stderr 需查 sidecar 日志）
+- 没有 RPC 流式推送（管理端需轮询 `ListRuns`）
+- `UpdateConfig` 不影响已在运行的 run 的超时

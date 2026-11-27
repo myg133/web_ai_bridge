@@ -1,0 +1,103 @@
+// AI-Bridge Sidecar 管理面（gRPC）。
+//
+// 只用于运维与管理端：查看 engine 状态、列出进行中的 run、杀掉卡住的 run、
+// 运行时调整并发/超时。**调用面（对话）仍走 HTTP+SSE**，不在此服务内。
+//
+// 鉴权：所有 RPC 都要求 Authorization: Bearer <token>（token 来自
+// SIDECAR_ADMIN_TOKEN）。默认只监听 127.0.0.1。
+syntax = "proto3";
+
+package aibridge.sidecar.agentmanager.v1;
+
+option go_package = "github.com/aibridge/ai-bridge/sidecar/gen/agentmanagerv1;agentmanagerv1";
+
+import "google/protobuf/timestamp.proto";
+
+service AgentManager {
+  // ListEngines 列出 sidecar 支持的 engine 及其当前负载。
+  rpc ListEngines(ListEnginesRequest) returns (ListEnginesResponse);
+
+  // Health 返回存活状态与总体负载。
+  rpc Health(HealthRequest) returns (HealthResponse);
+
+  // ListRuns 列出进行中的 run。
+  rpc ListRuns(ListRunsRequest) returns (ListRunsResponse);
+
+  // KillRun 强制终止一个 run（SIGTERM → 宽限期 → SIGKILL）。
+  rpc KillRun(KillRunRequest) returns (KillRunResponse);
+
+  // UpdateConfig 运行时调整并发与超时。
+  rpc UpdateConfig(UpdateConfigRequest) returns (UpdateConfigResponse);
+}
+
+message EngineInfo {
+  string name = 1;
+  // available 表示该 engine 的可执行文件是否存在且可执行。
+  bool available = 2;
+  // version 是探测到的版本（探测失败时为空）。
+  string version = 3;
+  int32 active_runs = 4;
+  int32 max_concurrent = 5;
+  // can_resume 表示该 engine 是否支持按会话 id 恢复。
+  bool can_resume = 6;
+}
+
+message ListEnginesRequest {}
+
+message ListEnginesResponse {
+  repeated EngineInfo engines = 1;
+}
+
+message HealthRequest {}
+
+message HealthResponse {
+  bool healthy = 1;
+  string version = 2;
+  int32 active_runs = 3;
+  int64 total_runs = 4;
+  int64 uptime_seconds = 5;
+  int32 max_concurrent_total = 6;
+}
+
+message RunInfo {
+  string run_id = 1;
+  string session_id = 2;
+  string engine = 3;
+  string user_id = 4;
+  google.protobuf.Timestamp started_at = 5;
+  int32 pid = 6;
+  // state: spawning | running | stopping | done | failed
+  string state = 7;
+}
+
+message ListRunsRequest {
+  // session_id 非空时只返回该会话的 run。
+  string session_id = 1;
+}
+
+message ListRunsResponse {
+  repeated RunInfo runs = 1;
+}
+
+message KillRunRequest {
+  string run_id = 1;
+}
+
+message KillRunResponse {
+  bool killed = 1;
+  string message = 2;
+}
+
+message UpdateConfigRequest {
+  optional int32 max_concurrent_total = 1;
+  optional int32 max_concurrent_per_engine = 2;
+  optional int32 turn_timeout_seconds = 3;
+}
+
+message UpdateConfigResponse {
+  bool applied = 1;
+  // effective 是应用后的实际值（便于管理端回显）。
+  int32 max_concurrent_total = 2;
+  int32 max_concurrent_per_engine = 3;
+  int32 turn_timeout_seconds = 4;
+}
