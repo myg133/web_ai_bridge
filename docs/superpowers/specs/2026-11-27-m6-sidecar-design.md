@@ -361,8 +361,14 @@ engines:
 
   codex:
     command: codex
-    args: ["exec", "--json", "--skip-git-repo-check", "{{prompt}}"]
-    resume_args: ["exec", "resume", "{{session_id}}", "--json", "{{prompt}}"]
+    # --dangerously-bypass-approvals-and-sandbox 是必须的：
+    # 实测不加此参数时，任何 MCP 工具调用都会返回
+    #   "MCP tool call requires approval, but approval policy is never"
+    # 工具永远不可用。安全性由外层容器/沙箱保证（sidecar 运行在被隔离的 Pod 中）。
+    args: ["exec", "--json", "--skip-git-repo-check",
+           "--dangerously-bypass-approvals-and-sandbox", "{{prompt}}"]
+    resume_args: ["exec", "resume", "{{session_id}}", "--json",
+                  "--dangerously-bypass-approvals-and-sandbox", "{{prompt}}"]
     mcp:
       mode: stdio
     parser: codex
@@ -683,5 +689,126 @@ sidecar/
 1. **workdir 隔离强度**：用临时目录 + 覆盖 `HOME` 是否足够？某些 agent 可能读系统级配置。需实测 pi / codex。
 2. **codex 的 session 文件位置**：`~/.codex/sessions` 是否会因 `HOME` 覆盖而隔离，待验证。
 3. **多 engine 混合**：同一会话能否中途换 engine？（当前设计：不能，binding 绑定 engine）
-4. **流式粒度**：pi/codex 的 JSONL 是否包含 token 级增量？若只有完整消息，则 `delta` 只能是整段。
+4. ~~**流式粒度**~~ **已实测**：
+   - **pi 有 token 级增量**：`message_update` 事件的 `assistantMessageEvent.type=="text_delta"` 带 `delta` 字段
+   - **codex 没有**：只有 `item.completed` 的 `item.type=="agent_message"`，整段文本
+   - 结论：`delta` 的粒度由 parser 决定；前端不应假设一定是逐字（codex 场景是整段蹦出）
+   - 实测样本见 §16.1
 5. **stdio MCP 代理的并发**：一个 run 可能并发调多个工具，proxy 需支持 JSON-RPC 并发。
+
+---
+
+## 16.1 实测样本（2026-11-27）
+
+### codex 的 JSONL
+
+```bash
+codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox "..."
+```
+
+```jsonl
+{"type":"thread.started","thread_id":"01a21b7a-f7d8-7031-b683-0c5413dad2ea"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"reasoning","text":"..."}}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"收到"}}
+{"type":"item.started","item":{"id":"item_4","type":"mcp_tool_call","server":"t","tool":"say_hi","arguments":{},"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_4","type":"mcp_tool_call","server":"t","tool":"say_hi","arguments":{},"result":{"content":[...]},"status":"completed"}}
+{"type":"turn.completed","usage":{"input_tokens":13144,"output_tokens":5}}
+```
+
+**要点**：
+- 会话 id 在首条 `thread.started.thread_id`
+- **无 token 增量**，只有整段 `agent_message`
+- 工具调用是 `item.started` / `item.completed` + `item.type=="mcp_tool_call"`
+- 不加绕过参数时 `item.error.message == "MCP tool call requires approval, but approval policy is never"`
+
+### pi 的 JSONL
+
+```bash
+pi --print --mode json "..."
+```
+
+```jsonl
+{"type":"session","version":3,"id":"01a21b7b-8ec2-...","timestamp":"...","cwd":"..."}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"system",...}}
+{"type":"message_start","message":{"role":"user",...}}
+{"type":"message_start","message":{"role":"assistant","content":[],...}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"收到"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"收到"}],...}}
+{"type":"turn_end","message":{...},"toolResults":[]}
+{"type":"agent_end","messages":[...]}
+{"type":"agent_settled","aborted":false}
+```
+
+**要点**：
+- 会话 id 在首条 `session.id`
+- **有 token 增量**：`message_update` + `assistantMessageEvent.type == "text_delta"`
+- 结束标志：`agent_end`（消息）与 `agent_settled`（进程收尾）
+- 工具调用结果在 `turn_end.toolResults`
+
+### 目录重定位（用于无状态部署）
+
+| agent | 环境变量 | 说明 |
+|---|---|---|
+| pi | `PI_CODING_AGENT_SESSION_DIR` | 会话存储目录；也可用 `--session-dir` |
+| pi | `PI_CODING_AGENT_DIR` | 配置目录，默认 `~/.pi/agent` |
+| codex | `CODEX_HOME` | 配置与会话根目录 |
+
+**含义**：两者都支持把会话目录指向共享存储，从而让 agent 进程本身无状态（见 §17）。
+
+---
+
+## 17. 部署与扩展性（说明，非实现范围）
+
+> 本节只记录架构可行性结论，不属 M6 实现范围。
+
+### 17.1 agent 进程可以无状态
+
+两个 agent 都支持把会话/配置目录重定位到共享存储：
+
+```bash
+# pi
+PI_CODING_AGENT_SESSION_DIR=/mnt/shared/pi-sessions pi --print --mode json --continue "..."
+
+# codex
+CODEX_HOME=/mnt/shared/codex-home codex exec resume <id> --json "..."
+```
+
+配合 `AgentBinding` 存在框架侧，**sidecar 与 agent 都可无状态**，可横向扩展。
+
+### 17.2 存储层要求：需要 POSIX，不是对象存储
+
+agent 的会话文件是 **追加写的 JSONL**，需要 `append + fsync + 重读` 语义。
+
+| 方案 | 可用性 |
+|---|---|
+| NFS / EFS / CephFS | ✅ 直接用 |
+| JuiceFS（backend 可为 MinIO/S3） | ✅ POSIX 语义，适合云原生 |
+| **s3fs / goofys 直接挂 MinIO** | ❌ 对象语义，追加写与文件锁不可靠 |
+| 本地 `emptyDir` | ✅ 单副本时可用 |
+
+**结论**：MinIO 可作 JuiceFS 的后端，但不能直接挂载给 agent 当会话目录。
+
+### 17.3 真正的扩展瓶颈是框架，不是 sidecar
+
+当前框架把会话状态放在内存：
+
+| 状态 | 位置 | 多副本时的问题 |
+|---|---|---|
+| `sessions` | `Hub` 内存 | Pod B 看不到 Pod A 的会话 |
+| `conns` | `Hub` 内存 | WS 连 A、MCP 请求打到 B → 失败 |
+| `AgentBinding` | `Session` 内 | 同上 |
+| `turns`（单回合锁） | `Hub` 内存 | 同会话可能被并发 resume |
+
+因此**横向扩展的路径是**：
+
+1. **短期**：框架单副本 + 多 sidecar（agent 执行可扩）
+2. **长期**：框架无状态化 —— 会话外置（Redis/Postgres）、WS 粘性路由或连接外置、
+   「同会话串行」下沉为分布式锁
+
+`SessionStore` 接口目前只有 `Session(id)` 一个方法（连写入都没有），
+无状态化需要先扩展它。
