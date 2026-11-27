@@ -103,6 +103,8 @@ describe('createEmbed', () => {
     embed.send('下单');
     socket.emit({ type: 'chat.delta', turnId: 't1', text: '下单' });
     socket.emit({ type: 'chat.delta', turnId: 't1', text: '完成' });
+    // 节流渲染：done 时会冲刷出完整内容
+    socket.emit({ type: 'chat.done', turnId: 't1', stopReason: 'end_turn' });
 
     const msgs = Array.from(shadowQ('.aib-messages').querySelectorAll('.aib-msg'));
     const assistant = msgs.find((m) => m.getAttribute('data-role') === 'assistant');

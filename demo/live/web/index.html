@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI-Bridge 信任度演示</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 24px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Microsoft YaHei", sans-serif;
+    background: #f8fafc; color: #0f172a; line-height: 1.6;
+  }
+  .wrap { max-width: 880px; margin: 0 auto; }
+  h1 { font-size: 22px; margin: 0 0 6px; }
+  .sub { color: #64748b; font-size: 14px; margin-bottom: 20px; }
+
+  .card {
+    background: #fff; border: 1px solid #e2e8f0; border-radius: 12px;
+    padding: 20px; margin-bottom: 16px;
+  }
+  .card h2 { font-size: 15px; margin: 0 0 14px; color: #334155; }
+
+
+  .form-row { display: grid; grid-template-columns: 96px 1fr; gap: 10px; align-items: center; margin-bottom: 12px; }
+  .form-row label { font-size: 14px; color: #475569; }
+  .form-row input, .form-row select {
+    padding: 8px 10px; border: 1px solid #cbd5e1; border-radius: 8px; font: inherit; width: 100%;
+  }
+  .submit-btn {
+    padding: 10px 20px; border: none; border-radius: 8px; background: #059669;
+    color: #fff; font: inherit; font-weight: 500; cursor: pointer;
+  }
+  .result {
+    margin-top: 14px; padding: 12px; border-radius: 8px; background: #f1f5f9;
+    font-size: 14px; min-height: 42px; color: #334155;
+  }
+  .result:empty::before { content: "（这里会显示操作结果）"; color: #94a3b8; }
+
+  .legend { font-size: 13px; color: #64748b; }
+  .legend code { background: #f1f5f9; padding: 1px 6px; border-radius: 4px; font-size: 12px; }
+  .legend li { margin-bottom: 6px; }
+  .hint { font-size: 13px; color: #64748b; margin-top: 12px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>AI-Bridge 信任度演示</h1>
+  <div class="sub">一个真实的下单表单。在右下角 AI 对话框里切换授权档位，观察它能做什么。</div>
+  <div id="diag-link" style="font-size:12px;margin-bottom:12px">
+    <a href="/diag.html" style="color:#2563eb">→ 打开诊断页</a>
+    <span style="color:#94a3b8">（查看 embed 版本、信任度状态、浮层按钮真实状态）</span>
+  </div>
+  <div id="verinfo" style="font-size:12px;color:#94a3b8;margin-bottom:16px">检测中…</div>
+
+  <div class="card">
+    <h2>订单表单</h2>
+    <div class="form-row">
+      <label for="sku">SKU</label>
+      <input id="sku" name="sku" placeholder="例如 A-102">
+    </div>
+    <div class="form-row">
+      <label for="qty">数量</label>
+      <input id="qty" name="qty" type="number" value="1" min="1">
+    </div>
+    <div class="form-row">
+      <label for="ship">配送</label>
+      <select id="ship" name="ship">
+        <option value="std">标准配送</option>
+        <option value="exp">加急配送</option>
+      </select>
+    </div>
+    <button class="submit-btn" id="submit">提交订单</button>
+    <div class="result" id="result"></div>
+  </div>
+
+  <div class="card">
+    <h2>怎么试</h2>
+    <ul class="legend">
+      <li>右下角打开 AI 对话，<b>授权栏在对话框里</b>（不是本页面）。</li>
+      <li><code>指引</code> —— AI 只能画框标出该填哪里、该怎么点，<b>碰不到你的数据</b>。</li>
+      <li><code>提示</code> —— AI 可以帮你填 SKU、数量、配送，<b>但不能提交</b>。</li>
+      <li><code>提交</code> —— AI 可以按「提交订单」，真的触发下单。</li>
+    </ul>
+    <p class="hint">
+      试试对它说：<br>
+      · <i>「我该填什么？」</i> → 即使 act 档它也可能只做指引<br>
+      · <i>「帮我填 A-102，两个，加急」</i> → assist 档就能做到<br>
+      · <i>「下单吧」</i> → 只有 act 档才能真的点提交
+    </p>
+  </div>
+</div>
+
+<script>
+  // 业务逻辑
+  const submitted = [];
+  document.getElementById('submit').addEventListener('click', () => {
+    const sku = document.getElementById('sku').value.trim();
+    const qty = Number(document.getElementById('qty').value) || 1;
+    const ship = document.getElementById('ship').value;
+    const shipLabel = ship === 'exp' ? '加急配送' : '标准配送';
+    if (!sku) {
+      document.getElementById('result').textContent = '⚠️ 请先填写 SKU';
+      return;
+    }
+    submitted.push({ sku, qty, ship });
+    document.getElementById('result').textContent =
+      `✅ 订单已提交：${sku} × ${qty}，${shipLabel}（共 ${submitted.length} 笔）`;
+  });
+  window.__demo = { submitted };
+</script>
+
+<!--
+  AI-Bridge：目标项目只需要引这一行。
+  data-bridge 指向独立的 ai-bridge 服务（不是本页面的服务器）。
+-->
+<script
+  src="http://127.0.0.1:8080/embed.js?v=1795779959"
+  data-bridge="http://127.0.0.1:8080"
+  data-site="demo"
+  data-user-id="demo-user"
+  data-title="下单助手"
+  data-trust="2"></script>
+
+<!-- 前端日志查看器（排查用，可随时删掉） -->
+<div id="logpanel" style="position:fixed;left:12px;bottom:12px;z-index:99999;font:12px ui-monospace,monospace">
+  <button id="logtoggle" style="background:#1e293b;color:#e2e8f0;border:none;padding:6px 12px;border-radius:6px;cursor:pointer">📋 前端日志</button>
+  <div id="logbody" style="display:none;position:absolute;bottom:36px;left:0;width:520px;max-height:320px;overflow:auto;background:#0f172a;color:#e2e8f0;padding:10px;border-radius:8px;white-space:pre-wrap;box-shadow:0 4px 20px rgba(0,0,0,.4)"></div>
+</div>
+<script>
+(function () {
+  const btn = document.getElementById('logtoggle');
+  const body = document.getElementById('logbody');
+  function render() {
+    let lines = [];
+    try { lines = JSON.parse(localStorage.getItem('__aibLog') ?? '[]'); } catch {}
+    body.textContent = lines.length ? lines.join(String.fromCharCode(10)) : '（暂无日志，操作一下再看）';
+    body.scrollTop = body.scrollHeight;
+  }
+  btn.addEventListener('click', () => {
+    const open = body.style.display === 'block';
+    body.style.display = open ? 'none' : 'block';
+    if (!open) render();
+  });
+  setInterval(() => { if (body.style.display === 'block') render(); }, 800);
+})();
+</script>
+
+<script>
+  // 诊断：确认浏览器加载的 embed 版本（排查缓存问题）
+  setTimeout(() => {
+    const v = window.AiBridge && window.AiBridge.version;
+    const el = document.getElementById('verinfo');
+    if (!el) return;
+    if (!v) {
+      el.innerHTML = '⚠️ embed.js 未加载成功 —— 请检查 Console 报错';
+      el.style.color = '#dc2626';
+    } else {
+      // 直接用运行时能力探测，不依赖版本字符串
+      // （之前把版本号写死在判断里，改版本后一直误报「旧版」）
+      const client = window.AiBridge.instance && window.AiBridge.instance.client;
+      const hasTrust = !!(client && typeof client.trustState === 'function');
+      const hasTrustOptions = !!(client && typeof client.trustOptions === 'function');
+      const sr = document.getElementById('ai-bridge-widget-host');
+      const hasWidget = !!(sr && sr.shadowRoot);
+
+      const missing = [];
+      if (!hasTrust) missing.push('信任度 API');
+      if (!hasTrustOptions) missing.push('档位过滤');
+      if (!hasWidget) missing.push('浮层');
+
+      if (missing.length > 0) {
+        el.innerHTML = '⚠️ embed.js ' + v + ' 缺少：' + missing.join('、') +
+          ' —— 若已改代码，请强制刷新 Ctrl+Shift+R';
+        el.style.color = '#dc2626';
+      } else {
+        el.innerHTML = '✓ embed.js ' + v + '　（能力检测通过：信任度 / 档位过滤 / 浮层）';
+        el.style.color = '#059669';
+      }
+    }
+  }, 1200);
+</script>
+</body>
+</html>

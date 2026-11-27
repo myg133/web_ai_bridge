@@ -8,11 +8,24 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"github.com/aibridge/ai-bridge/go/pkg/server"
 )
+
+// splitNonEmpty 把逗号分隔的列表切成非空项。
+func splitNonEmpty(raw string) []string {
+	var out []string
+	for _, p := range strings.Split(raw, ",") {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
 
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
@@ -31,6 +44,34 @@ func main() {
 		log.Info("chat relay configured", "mode", "remote", "url", u)
 	} else {
 		log.Warn("AI_BRIDGE_CHAT_URL not set: chat messages will return an error")
+	}
+
+	// Origin 白名单：生产必须配置；本地演示可用 *
+	if origins := os.Getenv("AI_BRIDGE_ALLOWED_ORIGINS"); origins != "" {
+		cfg.AllowedOrigins = splitNonEmpty(origins)
+		log.Info("websocket origin allowlist", "origins", cfg.AllowedOrigins)
+	}
+
+	// embed.js：设置后框架会提供 /embed.js 与 /widget
+	if p := os.Getenv("AI_BRIDGE_EMBED_JS"); p != "" {
+		if b, err := os.ReadFile(p); err == nil {
+			cfg.Assets.EmbedJS = b
+			log.Info("embed assets loaded", "path", p, "bytes", len(b))
+		} else {
+			log.Error("read AI_BRIDGE_EMBED_JS failed", "path", p, "err", err)
+		}
+	}
+
+	// 信任度策略（可选）
+	if v := os.Getenv("AI_BRIDGE_DEFAULT_TRUST"); v != "" {
+		if lvl, err := core.ParseTrustLevel(v); err == nil && lvl != 0 {
+			cfg.DefaultTrustLevel = lvl
+		}
+	}
+	if v := os.Getenv("AI_BRIDGE_MAX_TRUST"); v != "" {
+		if lvl, err := core.ParseTrustLevel(v); err == nil && lvl != 0 {
+			cfg.MaxTrustLevel = lvl
+		}
 	}
 
 	srv := server.NewServer(log, cfg)

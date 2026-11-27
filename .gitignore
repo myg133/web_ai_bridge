@@ -26,3 +26,13 @@ __pycache__/
 # sidecar 测试用的编译产物
 sidecar/testdata/testagent
 sidecar/testdata/testagent.exe
+
+# live-demo 运行产物
+demo/live/.bin/
+demo/live/.run/
+
+# 本地凭证（绝不提交）
+**/auth.json
+!demo/live/agent-template/auth.json
+.env
+.env.local

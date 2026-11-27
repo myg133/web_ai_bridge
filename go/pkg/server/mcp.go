@@ -177,6 +177,14 @@ func (h *MCPHandler) dispatch(ctx context.Context, sessionID string, req *rpcReq
 			return nil, &rpcError{Code: rpcInvalidParams, Message: "unknown session"}
 		}
 		tools := toMCPTools(h.hub.Catalog().Expose(sess))
+		names := make([]string, 0, len(tools))
+		for _, t := range tools {
+			names = append(names, t.Name)
+		}
+		h.hub.log.Info("[TRUST] tools/list",
+			"session", shortID(sessionID),
+			"count", len(names),
+			"tools", names)
 		tools = append(tools, mcpTool{
 			Name:        listPagesToolName,
 			Description: "列出当前会话中所有可被操作的页面及其可用工具。",

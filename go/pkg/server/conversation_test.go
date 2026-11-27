@@ -182,21 +182,19 @@ func TestDetachPageClearsActiveWhenNoPagesLeft(t *testing.T) {
 
 	_ = c.Close(websocket.StatusNormalClosure, "")
 
-	deadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(deadline) {
-		hub.mu.RLock()
-		cur := hub.active["acme.com|u1"]
-		pages := hub.PagesOfSession(ready.SessionID)
-		hub.mu.RUnlock()
-		if cur == "" && len(pages) == 0 {
-			return
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	// 新模型：断线保留页面记录与 active 映射 —— 用户刷新页面后
+	// 应回到同一个会话，而不是新建一个（否则历史与工具表全丢）。
+	time.Sleep(300 * time.Millisecond)
 	hub.mu.RLock()
 	cur := hub.active["acme.com|u1"]
+	pages := hub.PagesOfSession(ready.SessionID)
 	hub.mu.RUnlock()
-	t.Fatalf("active mapping not cleared after last page left: %q", cur)
+	if cur == "" {
+		t.Fatal("active mapping should be kept so refresh rejoins the same session")
+	}
+	if len(pages) == 0 {
+		t.Fatal("page record should be kept for pageId stability")
+	}
 }
 
 // TestNewConversationInheritsCredentials 断言：切换对话后用户凭证不丢失。

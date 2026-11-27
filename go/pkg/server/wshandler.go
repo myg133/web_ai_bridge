@@ -83,8 +83,12 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		in, err := DecodeInbound(raw)
 		if err != nil {
-			h.log.Debug("bad inbound message", "err", err)
+			h.log.Warn("[WS] decode failed", "err", err, "raw", truncateStr(string(raw), 200))
 			continue
+		}
+		// 记录收到的每一条消息类型（trust 问题排查关键：能确认消息是否到达）
+		if in.Type != MsgPing {
+			h.log.Info("[WS] recv", "type", in.Type, "client", shortID(c.clientID))
 		}
 		if !h.handle(ctx, c, in) {
 			return
@@ -158,6 +162,11 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 
 	case MsgToolRegister:
 		if _, pageID, _, _ := c.meta(); pageID != "" {
+			names := make([]string, 0, len(in.Tools))
+			for _, t := range in.Tools {
+				names = append(names, t.Name)
+			}
+			h.log.Info("[TRUST] tool.register", "page", pageID, "tools", names)
 			h.hub.registerPageTools(pageID, in.Tools)
 		}
 		return true
@@ -183,6 +192,11 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		_ = c.enqueue(out)
 		return true
 
+	case MsgClientLog:
+		h.log.Info("[CLIENT] "+in.LogMsg,
+			"data", in.LogData, "client", shortID(c.clientID), "session", shortID(mustSession(c)))
+		return true
+
 	case MsgTrustSet:
 		return h.handleTrustSet(c, in)
 
@@ -198,7 +212,7 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		return h.handleChat(c, in)
 
 	default:
-		h.log.Debug("unhandled inbound type", "type", in.Type)
+		h.log.Warn("[TRUST] unhandled inbound type", "type", in.Type)
 		return true
 	}
 }
@@ -212,9 +226,9 @@ func (h *WSHandler) handleTrustSet(c *conn, in *Inbound) bool {
 	if sessionID == "" {
 		return true
 	}
-	requested, err := core.ParseTrustLevel(in.TrustLevel)
+	requested, err := core.ParseTrustJSON(in.TrustLevel)
 	if err != nil {
-		h.log.Warn("invalid trust level in trust.set", "value", in.TrustLevel, "err", err)
+		h.log.Warn("invalid trust level in trust.set", "value", string(in.TrustLevel), "err", err)
 		return true
 	}
 	if requested == 0 {
@@ -222,6 +236,11 @@ func (h *WSHandler) handleTrustSet(c *conn, in *Inbound) bool {
 	}
 
 	effective := h.hub.clampTrust(requested)
+	h.log.Info("[TRUST] trust.set received",
+		"session", shortID(sessionID),
+		"requested", string(in.TrustLevel),
+		"effective", effective.String(),
+		"ceiling", h.hub.trustCeiling().String())
 
 	h.hub.mu.Lock()
 	sess, ok := h.hub.sessions[sessionID]
@@ -237,6 +256,9 @@ func (h *WSHandler) handleTrustSet(c *conn, in *Inbound) bool {
 	// 信任度变了，工具表可见性也会变 —— 通知 MCP 侧刷新
 	h.hub.notify(sessionID)
 
+	h.log.Info("[TRUST] visible tools after change", "session", shortID(sessionID),
+		"tools", h.hub.visibleToolNames(sessionID))
+
 	out, err := EncodeOutbound(Outbound{
 		Type:          MsgTrustChanged,
 		SessionID:     sessionID,
@@ -248,6 +270,20 @@ func (h *WSHandler) handleTrustSet(c *conn, in *Inbound) bool {
 	}
 	_ = c.enqueueTerminal(out) // 状态通知走终态通道，避开 delta 洪峰
 	return true
+}
+
+// mustSession 返回连接的会话 id（诊断日志用）。
+func mustSession(c *conn) string {
+	s, _, _, _ := c.meta()
+	return s
+}
+
+// truncateStr 截断长字符串用于日志。
+func truncateStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
 
 func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
@@ -292,18 +328,27 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 
 	// 信任度：客户端可请求，但会被收敛到站点策略上限。
 	// 未请求时用默认值。解析失败按未指定处理（不因脏数据拒绝连接）。
-	requested, terr := core.ParseTrustLevel(in.TrustLevel)
+	requested, terr := core.ParseTrustJSON(in.TrustLevel)
 	if terr != nil {
 		h.log.Warn("invalid trust level in page.hello; using default",
-			"value", in.TrustLevel, "err", terr)
+			"value", string(in.TrustLevel), "err", terr)
 		requested = 0
 	}
+
+	h.log.Info("[TRUST] page.hello",
+		"client", in.ClientID,
+		"requested", string(in.TrustLevel),
+		"ceiling", h.hub.trustCeiling().String())
 
 	pc := h.hub.attachPage(c, page, userID, in.Capabilities)
 
 	// 把（收敛后的）信任度写入会话。
 	// 客户端请求可能被门禁压低，因此这里读回实际值再下发。
 	effectiveTrust := h.hub.clampTrust(requested)
+	h.log.Info("[TRUST] page ready",
+		"session", shortID(pc.SessionID),
+		"page", pc.ID,
+		"effective", effectiveTrust.String())
 	h.hub.mu.Lock()
 	if sess, ok := h.hub.sessions[pc.SessionID]; ok {
 		sess.TrustLevel = effectiveTrust

@@ -52,7 +52,8 @@ func (h *WSHandler) startChatTurn(c *conn, in *Inbound) {
 	// 立刻告知前端 turnId：否则用户在第一个 delta 到达前点「停止」
 	// 时没有 turnId 可取消，按钮表现为无效。
 	if raw, err := EncodeOutbound(Outbound{Type: MsgTurnStarted, TurnID: turnID}); err == nil {
-		_ = c.enqueueTerminal(raw) // 走终态通道，避开 delta 洪峰
+		// 广播：多标签页都要知道回合开始了
+		h.broadcastTerminal(sessionID, c, raw, MsgTurnStarted)
 	}
 
 	// 必须在 goroutine 里跑 handler：
@@ -90,6 +91,19 @@ func (h *WSHandler) forwardChatEvent(c *conn, turnID string, ev core.ChatEvent) 
 	var out Outbound
 	out.TurnID = turnID
 	switch ev.Type {
+	case core.ChatEventTool:
+		if ev.Tool == nil {
+			return
+		}
+		out.Type = MsgChatTool
+		out.Tool = &ToolStepWire{
+			Phase:      ev.Tool.Phase,
+			Name:       ev.Tool.Name,
+			Args:       ev.Tool.Args,
+			OK:         ev.Tool.OK,
+			Summary:    ev.Tool.Summary,
+			DurationMs: ev.Tool.DurationMs,
+		}
 	case core.ChatEventDelta:
 		out.Type = MsgChatDelta
 		out.Text = ev.Text
@@ -107,14 +121,19 @@ func (h *WSHandler) forwardChatEvent(c *conn, turnID string, ev core.ChatEvent) 
 		h.log.Warn("encode chat event failed", "err", err)
 		return
 	}
-	// 终态消息走专用通道，避免被 delta 洪峰挤掉
+	// 会话级事件广播给该会话的所有连接（多标签页同步）。
+	// turn.started / tool / delta / done / error 都属于会话级。
+	//
+	// 终态事件（done/error）用终态通道，避免被 delta 洪峰挤掉。
+	sessionID, _, _, _ := c.meta()
 	if ev.Type == core.ChatEventDone || ev.Type == core.ChatEventError {
-		if err := c.enqueueTerminal(raw); err != nil {
-			h.log.Warn("terminal chat event dropped", "type", out.Type, "err", err)
-		}
+		// 终态仍走广播，但用 terminal 通道投递
+		h.broadcastTerminal(sessionID, c, raw, out.Type)
 		return
 	}
-	h.enqueueChat(c, raw)
+	if h.hub.BroadcastToSession(sessionID, out) == 0 {
+		h.enqueueChat(c, raw) // 广播失败则退回单连接
+	}
 }
 
 // enqueueChat 向连接投递下行消息。
@@ -134,6 +153,31 @@ func (h *WSHandler) enqueueChat(c *conn, raw []byte) {
 }
 
 // replyChatError 直接回一个 chat.error。
+// broadcastTerminal 把终态事件广播给会话内所有连接（走 terminal 通道）。
+//
+// 为什么广播：多标签页属于同一会话，任一标签页的回合结束
+// 其他标签页也应看到（否则它们会一直显示"生成中"）。
+func (h *WSHandler) broadcastTerminal(sessionID string, origin *conn, raw []byte, typ string) {
+	h.hub.mu.RLock()
+	var targets []*conn
+	for _, c := range h.hub.conns {
+		if sid, _, _, _ := c.meta(); sid == sessionID {
+			targets = append(targets, c)
+		}
+	}
+	h.hub.mu.RUnlock()
+
+	if len(targets) == 0 {
+		_ = origin.enqueueTerminal(raw)
+		return
+	}
+	for _, c := range targets {
+		if err := c.enqueueTerminal(raw); err != nil {
+			h.log.Warn("terminal event dropped", "type", typ, "client", c.clientID, "err", err)
+		}
+	}
+}
+
 func (h *WSHandler) replyChatError(c *conn, turnID, message string) {
 	raw, err := EncodeOutbound(Outbound{Type: MsgChatError, TurnID: turnID, Message: message})
 	if err != nil {

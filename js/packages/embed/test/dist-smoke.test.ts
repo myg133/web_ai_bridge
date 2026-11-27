@@ -37,7 +37,7 @@ describe('dist 构建产物', () => {
     new Function(src).call(window);
     const g = (window as unknown as { AiBridge?: { version: string } }).AiBridge;
     expect(g).toBeDefined();
-    expect(g?.version).toBe('0.1.0');
+    expect(g?.version).toContain('0.1.0');
   });
 
   it('host-bridge.js 可执行且注入 window.AiBridgeHost', () => {
@@ -48,7 +48,7 @@ describe('dist 构建产物', () => {
     new Function(src).call(window);
     const g = (window as unknown as { AiBridgeHost?: { version: string } }).AiBridgeHost;
     expect(g).toBeDefined();
-    expect(g?.version).toBe('0.1.0');
+    expect(g?.version).toContain('0.1.0');
   });
 
   it('host-bridge 拒绝通配符 origin', () => {

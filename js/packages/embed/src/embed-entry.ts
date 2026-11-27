@@ -44,7 +44,7 @@ export interface AiBridgeGlobal {
   instance: EmbedHandle | null;
 }
 
-const VERSION = '0.1.0';
+const VERSION = '0.1.0+md';
 
 export function install(doc: Document = document, win: Window = window): AiBridgeGlobal {
   const w = win as Window & { AiBridge?: AiBridgeGlobal };

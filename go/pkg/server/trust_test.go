@@ -1,6 +1,7 @@
 package server
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
@@ -283,5 +284,118 @@ func TestTrustSetCannotExceedCeiling(t *testing.T) {
 	sess, _ := hub.Session(ready.SessionID)
 	if sess.TrustLevel != core.TrustGuide {
 		t.Fatalf("session trust = %v", sess.TrustLevel)
+	}
+}
+
+// TestListPagesMatchesToolsList 断言 list_pages 报的工具名与 tools/list
+// 完全一致 —— 必须都经过信任度过滤。
+//
+// 历史 bug：list_pages 直接读 Registry，列出了被信任度过滤掉的工具，
+// 导致模型以为能调用实际不可用的工具。
+func TestListPagesMatchesToolsList(t *testing.T) {
+	log := discardLogger()
+	reg := core.NewRegistry()
+	hub := NewHub(log, reg, nil)
+	hub.SetTrustPolicy(core.TrustGuide, core.TrustAct)
+	mux := newMux(hub)
+	mcp := NewMCPHandler(hub)
+	mux.Handle("/mcp/", mcp)
+	srv := newTestServerWith(t, mux)
+
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1", "trustLevel": "guide",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{
+		"type": "tool.register",
+		"tools": []map[string]any{
+			{"name": "read_page", "description": "r", "inputSchema": map[string]any{},
+				"annotations": map[string]any{"readOnlyHint": true}},
+			{"name": "click", "description": "c", "inputSchema": map[string]any{},
+				"minTrust": 3, "annotations": map[string]any{"destructiveHint": true}},
+		},
+	})
+	waitForTool(t, hub, ready.SessionID, "read_page")
+
+	// tools/list 的工具名
+	listResp := rpcCall(t, srv, ready.SessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+	})
+	res := listResp["result"].(map[string]any)
+	toolsList := map[string]bool{}
+	for _, x := range res["tools"].([]any) {
+		toolsList[x.(map[string]any)["name"].(string)] = true
+	}
+
+	// list_pages 的工具名
+	pagesResp := rpcCall(t, srv, ready.SessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+		"params": map[string]any{"name": "list_pages"},
+	})
+	pagesRes := pagesResp["result"].(map[string]any)
+	content := pagesRes["content"].([]any)
+	text := content[0].(map[string]any)["text"].(string)
+
+	// 在 guide 档下，click 不应出现在任一列表中
+	if toolsList["click"] {
+		t.Error("tools/list must not include click at guide trust")
+	}
+	if strings.Contains(text, `"click"`) {
+		t.Fatalf("list_pages must not include click at guide trust; got %s", text)
+	}
+	if !toolsList["read_page"] {
+		t.Error("tools/list must include read_page")
+	}
+	if !strings.Contains(text, `"read_page"`) {
+		t.Fatalf("list_pages must include read_page; got %s", text)
+	}
+}
+
+// TestTrustSetAcceptsNumericForm 断言前端发数字形式的 trustLevel 也能生效。
+//
+// 历史 bug：Inbound.TrustLevel 是 string，收到 {"trustLevel":3} 时
+// 整条消息 decode 失败被丢弃 → 点按钮永远没反应。
+func TestTrustSetAcceptsNumericForm(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	// 关键：用**数字**而不是字符串
+	writeMsg(t, c, map[string]any{"type": "trust.set", "trustLevel": 3})
+
+	changed := waitForType(t, c, MsgTrustChanged)
+	if changed.TrustLevel != "act" {
+		t.Fatalf("numeric trustLevel must be accepted, got %q", changed.TrustLevel)
+	}
+	sess, _ := hub.Session(ready.SessionID)
+	if sess.TrustLevel != core.TrustAct {
+		t.Fatalf("session trust = %v, want act", sess.TrustLevel)
+	}
+}
+
+// TestPageHelloAcceptsNumericTrust 断言 page.hello 也接受数字形式。
+func TestPageHelloAcceptsNumericTrust(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"trustLevel": 1, // 数字
+		"page":       map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	if ready.TrustLevel != "guide" {
+		t.Fatalf("numeric trustLevel in hello must work, got %q", ready.TrustLevel)
+	}
+	sess, _ := hub.Session(ready.SessionID)
+	if sess.TrustLevel != core.TrustGuide {
+		t.Fatalf("session trust = %v, want guide", sess.TrustLevel)
 	}
 }

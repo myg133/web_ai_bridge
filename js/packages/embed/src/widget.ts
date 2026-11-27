@@ -1,4 +1,5 @@
 import type { ChatClient } from '@ai-bridge/core';
+import { renderMarkdown } from './markdown';
 import type { EmbedConfig } from './config';
 
 /**
@@ -12,6 +13,49 @@ import type { EmbedConfig } from './config';
  */
 
 const HOST_ID = 'ai-bridge-widget-host';
+
+/**
+ * dlog 输出前端诊断日志。
+ *
+ * 同时写 console 与 localStorage（后者便于非技术用户复制粘贴给我）。
+ * 只保留最近 100 条，避免占满存储。
+ */
+let logReporter: ((msg: string, data?: unknown) => void) | null = null;
+
+/** setLogReporter 注入上报器（embed 连上 WS 后设置）。 */
+export function setLogReporter(fn: ((msg: string, data?: unknown) => void) | null): void {
+  logReporter = fn;
+}
+
+export function dlog(msg: string, data?: unknown): void {
+  const line = `[AIB] ${msg}` + (data !== undefined ? ' ' + safeJson(data) : '');
+  // eslint-disable-next-line no-console
+  console.log(line);
+  try {
+    const key = '__aibLog';
+    const prev = JSON.parse(localStorage.getItem(key) ?? '[]') as string[];
+    prev.push(`${new Date().toISOString().slice(11, 23)} ${line}`);
+    if (prev.length > 100) prev.splice(0, prev.length - 100);
+    localStorage.setItem(key, JSON.stringify(prev));
+  } catch {
+    /* 隐私模式 / 无 localStorage，忽略 */
+  }
+  // 同步上报到服务端（排查时运维可直接看后端日志）
+  try {
+    logReporter?.(msg, data);
+  } catch {
+    /* 上报失败不影响功能 */
+  }
+}
+
+function safeJson(v: unknown): string {
+  try {
+    const s = JSON.stringify(v);
+    return s && s.length > 300 ? s.slice(0, 300) + '…' : (s ?? String(v));
+  } catch {
+    return String(v);
+  }
+}
 
 const STYLE = `
 :host { all: initial; }
@@ -55,6 +99,53 @@ const STYLE = `
   display: flex; align-items: center; justify-content: space-between;
   font-weight: 600; background: #f9fafb;
 }
+.aib-steps-toggle {
+  border: none; background: none; cursor: pointer; font: inherit; font-size: 12px;
+  color: #6b7280; padding: 2px 6px; border-radius: 4px; margin-right: 6px;
+}
+.aib-steps-toggle:hover { background: #eef2f7; color: #374151; }
+.aib-steps-toggle[data-has-steps="true"] { color: #2563eb; font-weight: 500; }
+/* 步骤面板：从左侧滑出，覆盖在消息区上方 */
+.aib-steps {
+  position: absolute; left: 0; top: 48px; bottom: 0; width: 0;
+  overflow: hidden; transition: width .18s ease;
+  background: #f8fafc; border-right: 1px solid #e5e7eb; font-size: 12px; z-index: 5;
+}
+/* 关闭时不接收指针事件，避免遮挡下方按钮 */
+.aib-steps { pointer-events: none; }
+.aib-steps[data-open="true"] {
+  width: 78%; overflow-y: auto; box-shadow: 2px 0 8px rgba(0,0,0,.08);
+  pointer-events: auto;
+}
+.aib-steps-title {
+  padding: 8px 12px; font-weight: 600; color: #334155; font-size: 12px;
+  border-bottom: 1px solid #e5e7eb; background: #f1f5f9; white-space: nowrap;
+}
+.aib-step {
+  padding: 6px 12px; border-bottom: 1px solid #eef2f7; display: flex; gap: 8px;
+  align-items: baseline; color: #475569;
+}
+.aib-step:last-child { border-bottom: none; }
+.aib-step-icon { flex: 0 0 auto; }
+.aib-step-name { font-weight: 500; color: #1e293b; }
+.aib-step-detail { color: #94a3b8; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aib-steps-empty { padding: 10px 12px; color: #9ca3af; white-space: nowrap; }
+.aib-trust {
+  display: flex; gap: 4px; padding: 8px 16px; border-bottom: 1px solid #e5e7eb;
+  background: #fafbfc; align-items: center; font-size: 12px;
+}
+.aib-trust-label { color: #6b7280; margin-right: 4px; }
+.aib-trust-btn {
+  flex: 1; padding: 5px 6px; border: 1px solid #d1d5db; border-radius: 6px;
+  background: #fff; cursor: pointer; font: inherit; font-size: 12px; color: #374151;
+  white-space: nowrap;
+}
+.aib-trust-btn[aria-pressed="true"] { background: #2563eb; color: #fff; border-color: #2563eb; }
+.aib-trust-btn:disabled { opacity: .3; cursor: not-allowed; }
+.aib-trust-hint {
+  padding: 0 16px 8px; font-size: 11px; color: #9ca3af; background: #fafbfc;
+  border-bottom: 1px solid #e5e7eb; line-height: 1.5;
+}
 .aib-close {
   border: none; background: none; cursor: pointer;
   font-size: 18px; color: #6b7280; line-height: 1; padding: 4px;
@@ -73,6 +164,35 @@ const STYLE = `
 .aib-msg[data-role="assistant"] { align-self: flex-start; background: #f3f4f6; color: #1f2328; }
 .aib-msg[data-role="error"] { align-self: stretch; background: #fef2f2; color: #b91c1c; font-size: 13px; }
 .aib-msg[data-role="system"] { align-self: center; color: #9ca3af; font-size: 12px; }
+
+/* 助手消息内的 markdown 排版（用户消息保持原样，避免误解其内容为格式） */
+.aib-msg[data-role="assistant"] > :first-child { margin-top: 0; }
+.aib-msg[data-role="assistant"] > :last-child { margin-bottom: 0; }
+.aib-msg[data-role="assistant"] p { margin: 0 0 8px; }
+.aib-msg[data-role="assistant"] h1,
+.aib-msg[data-role="assistant"] h2,
+.aib-msg[data-role="assistant"] h3,
+.aib-msg[data-role="assistant"] h4 {
+  margin: 10px 0 6px; font-size: 1.05em; line-height: 1.35;
+}
+.aib-msg[data-role="assistant"] h1 { font-size: 1.15em; }
+.aib-msg[data-role="assistant"] ul,
+.aib-msg[data-role="assistant"] ol { margin: 6px 0; padding-left: 20px; }
+.aib-msg[data-role="assistant"] li { margin: 2px 0; }
+.aib-msg[data-role="assistant"] code {
+  background: rgba(0,0,0,.06); padding: 1px 5px; border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em;
+}
+.aib-msg[data-role="assistant"] pre {
+  background: #0f172a; color: #e2e8f0; padding: 10px 12px; border-radius: 8px;
+  overflow-x: auto; margin: 8px 0; font-size: 12px; line-height: 1.5;
+}
+.aib-msg[data-role="assistant"] pre code { background: none; padding: 0; color: inherit; }
+.aib-msg[data-role="assistant"] blockquote {
+  margin: 8px 0; padding: 4px 12px; border-left: 3px solid #cbd5e1; color: #475569;
+}
+.aib-msg[data-role="assistant"] a { color: #2563eb; text-decoration: underline; }
+.aib-msg[data-role="assistant"] hr { border: none; border-top: 1px solid #d1d5db; margin: 10px 0; }
 
 .aib-typing::after {
   content: "▋"; animation: aib-blink 1s step-end infinite;
@@ -102,6 +222,7 @@ const STYLE = `
 export interface WidgetCallbacks {
   onSubmit(text: string): void;
   onCancel(): void;
+  onTrustChange(level: number): void;
 }
 
 export interface Widget {
@@ -116,6 +237,19 @@ export interface Widget {
   showError(message: string): void;
   showSystem(message: string): void;
   setBusy(busy: boolean): void;
+  /**
+   * setTrustOptions 渲染信任度选择器。
+   *
+   * 只显示门禁允许的档位 —— 超出的禁用并置灰。
+   * 这是「漏斗」的前端呈现：后端是门禁，这里只展示被允许的选项。
+   */
+  setTrustOptions(level: number | null, ceiling: number | null): void;
+  /** addStep 追加一条 agent 执行步骤。 */
+  addStep(step: { phase: string; name: string; args?: string; ok?: boolean; summary?: string }): void;
+  /** clearSteps 清空步骤（新回合开始时调用）。 */
+  clearSteps(): void;
+  /** onTrustChange 注册用户点击档位时的回调。 */
+  onTrustChange(fn: (level: number) => void): void;
   destroy(): void;
 }
 
@@ -152,14 +286,92 @@ export function createWidget(
 
   const header = doc.createElement('div');
   header.className = 'aib-header';
+  const leftGroup = doc.createElement('span');
+  leftGroup.style.display = 'flex';
+  leftGroup.style.alignItems = 'center';
+
+  const stepsToggle = doc.createElement('button');
+  stepsToggle.type = 'button';
+  stepsToggle.className = 'aib-steps-toggle';
+  stepsToggle.textContent = '▸ 步骤';
+  stepsToggle.setAttribute('aria-label', '展开 agent 执行步骤');
+
   const titleEl = doc.createElement('span');
   titleEl.textContent = config.title;
+  leftGroup.append(stepsToggle, titleEl);
   const closeBtn = doc.createElement('button');
   closeBtn.className = 'aib-close';
   closeBtn.type = 'button';
   closeBtn.setAttribute('aria-label', '关闭');
   closeBtn.textContent = '✕';
-  header.append(titleEl, closeBtn);
+  header.append(leftGroup, closeBtn);
+
+  // --- 执行步骤面板（折叠）---
+  const stepsPane = doc.createElement('div');
+  stepsPane.className = 'aib-steps';
+  stepsPane.dataset.open = 'false';
+  const stepsTitle = doc.createElement('div');
+  stepsTitle.className = 'aib-steps-title';
+  stepsTitle.textContent = '执行步骤';
+  stepsPane.appendChild(stepsTitle);
+  const stepsEmpty = doc.createElement('div');
+  stepsEmpty.className = 'aib-steps-empty';
+  stepsEmpty.textContent = '暂无步骤。agent 调用工具时会显示在这里。';
+  stepsPane.appendChild(stepsEmpty);
+
+  // --- 信任度选择（在 chatbox 内，因为这是用户对 AI 的授权决定）---
+  const trustBar = doc.createElement('div');
+  trustBar.className = 'aib-trust';
+  const trustLabel = doc.createElement('span');
+  trustLabel.className = 'aib-trust-label';
+  trustLabel.textContent = '授权';
+  trustBar.appendChild(trustLabel);
+
+  const TRUST_LEVELS = [
+    { level: 1, name: '指引', tip: '只看不碰' },
+    { level: 2, name: '提示', tip: '可代填' },
+    { level: 3, name: '提交', tip: '可代操作' },
+  ] as const;
+  const trustButtons = TRUST_LEVELS.map(({ level, name }) => {
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = 'aib-trust-btn';
+    b.dataset.trust = String(level);
+    b.textContent = name;
+    b.addEventListener('click', (ev) => {
+      dlog('按钮点击', { level, disabled: b.disabled, trusted: ev.isTrusted, readOnly: !!(ev.currentTarget as HTMLElement) });
+      const hasCallback = typeof callbacks.onTrustChange === 'function';
+      dlog('回调检查', { hasCallback });
+
+      // 检查点击目标是否真的落在按钮上（排查遮挡）
+      try {
+        const rect = b.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const topEl = doc.elementFromPoint(cx, cy);
+        const hit = topEl === b || b.contains(topEl as Node);
+        dlog('命中检测', { hit, topEl: topEl?.className || topEl?.tagName, rect: { x: Math.round(rect.x), y: Math.round(rect.y), w: Math.round(rect.width), h: Math.round(rect.height) } });
+      } catch (e) {
+        dlog('命中检测失败', { err: String(e) });
+      }
+      if (!hasCallback) {
+        dlog('❌ 回调未注册，点击无效');
+        return;
+      }
+      try {
+        callbacks.onTrustChange(level);
+        dlog('✓ 已调用 onTrustChange', { level });
+      } catch (err) {
+        dlog('❌ onTrustChange 抛错', { err: String(err) });
+      }
+    });
+    trustBar.appendChild(b);
+    return b;
+  });
+
+  const trustHint = doc.createElement('div');
+  trustHint.className = 'aib-trust-hint';
+  trustHint.textContent = '选择 AI 能替你做到哪一步';
 
   const messages = doc.createElement('div');
   messages.className = 'aib-messages';
@@ -178,7 +390,7 @@ export function createWidget(
   sendBtn.textContent = '发送';
   composer.append(input, sendBtn);
 
-  panel.append(header, messages, composer);
+  panel.append(header, stepsPane, trustBar, trustHint, messages, composer);
 
   // --- 启动按钮 ---
   const launcher = doc.createElement('button');
@@ -194,9 +406,14 @@ export function createWidget(
   let open = false;
   let busy = false;
   let currentAssistant: HTMLElement | null = null;
+  /** assistantRaw 是助手消息的原始 markdown 累积（渲染前）。 */
+  let assistantRaw = '';
+  let lastRenderAt = 0;
+  let renderTimer: ReturnType<typeof setTimeout> | null = null;
   const callbacks: WidgetCallbacks = {
     onSubmit: () => {},
     onCancel: () => {},
+    onTrustChange: () => {},
   };
 
   const setOpen = (next: boolean) => {
@@ -230,6 +447,14 @@ export function createWidget(
     callbacks.onSubmit(text);
   };
 
+  let stepsOpen = false;
+  let stepCount = 0;
+  stepsToggle.addEventListener('click', () => {
+    stepsOpen = !stepsOpen;
+    stepsPane.dataset.open = String(stepsOpen);
+    stepsToggle.textContent = (stepsOpen ? '▾' : '▸') + ' 步骤' + (stepCount ? ` ${stepCount}` : '');
+  });
+
   launcher.addEventListener('click', () => setOpen(!open));
   closeBtn.addEventListener('click', () => setOpen(false));
   sendBtn.addEventListener('click', submit);
@@ -250,7 +475,13 @@ export function createWidget(
     const el = doc.createElement('div');
     el.className = 'aib-msg';
     el.dataset.role = role;
-    el.textContent = text;
+    // 只有助手消息走 markdown。用户消息 / 错误 / 系统提示保持纯文本 ——
+    // 用户输入里的 * - # 不应被当成格式，错误信息也应是原文。
+    if (role === 'assistant') {
+      el.innerHTML = renderMarkdown(text);
+    } else {
+      el.textContent = text;
+    }
     messages.appendChild(el);
     messages.scrollTop = messages.scrollHeight;
     return el;
@@ -265,23 +496,64 @@ export function createWidget(
     isOpen: () => open,
     startAssistant() {
       currentAssistant = appendMessage('assistant', '');
+      assistantRaw = '';
       currentAssistant.classList.add('aib-typing');
     },
     appendDelta(text: string) {
-      if (!currentAssistant) currentAssistant = appendMessage('assistant', '');
-      currentAssistant.textContent = (currentAssistant.textContent ?? '') + text;
+      if (!currentAssistant) {
+        currentAssistant = appendMessage('assistant', '');
+        assistantRaw = '';
+      }
+      // 累积原始 markdown 文本，整体重渲染。
+      // 逐字符插入 HTML 会破坏未闭合的语法（比如 ** 只到一半），
+      // 因此必须「攒完整内容 → 一次渲染」。
+      assistantRaw += text;
+
+      // 流式期间节流渲染：每 80ms 最多一次，避免高频 innerHTML 重排。
+      const now = Date.now();
+      const render = () => {
+        if (currentAssistant) {
+          currentAssistant.innerHTML = renderMarkdown(assistantRaw);
+        }
+        messages.scrollTop = messages.scrollHeight;
+      };
+      if (now - lastRenderAt >= 80) {
+        lastRenderAt = now;
+        render();
+      } else {
+        if (renderTimer !== null) clearTimeout(renderTimer);
+        renderTimer = setTimeout(() => {
+          renderTimer = null;
+          lastRenderAt = Date.now();
+          render();
+        }, 80);
+      }
+
       currentAssistant.classList.add('aib-typing');
-      messages.scrollTop = messages.scrollHeight;
     },
     finishAssistant() {
-      if (currentAssistant) currentAssistant.classList.remove('aib-typing');
+      // 冲刷未执行的节流渲染，确保最终内容完整
+      if (renderTimer !== null) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
+      if (currentAssistant) {
+        currentAssistant.innerHTML = renderMarkdown(assistantRaw);
+        currentAssistant.classList.remove('aib-typing');
+      }
       currentAssistant = null;
+      assistantRaw = '';
       busy = false;
       updateSendState();
     },
     showError(message: string) {
+      if (renderTimer !== null) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
       if (currentAssistant) currentAssistant.classList.remove('aib-typing');
       currentAssistant = null;
+      assistantRaw = '';
       appendMessage('error', message);
       busy = false;
       updateSendState();
@@ -292,6 +564,92 @@ export function createWidget(
     setBusy(next: boolean) {
       busy = next;
       updateSendState();
+    },
+    addStep(step) {
+      // 脱敏：工具参数与结果可能含服务器路径、内部标识。
+      // 只保留对用户有意义的部分（工具名 + 简短状态），不展示原始内容。
+      const safeDetail = (raw?: string) => {
+        if (!raw) return '';
+        // 去掉绝对路径（Windows / POSIX 都覆盖）
+        const noPath = raw
+          .replace(/[A-Za-z]:[\/][^\s"',;)\]}]*/g, '…')
+          .replace(/\/(?:home|tmp|var|usr|opt|root)\/[^\s"',;)\]}]*/g, '…');
+        return noPath.length > 60 ? noPath.slice(0, 60) + '…' : noPath;
+      };
+
+      if (step.phase === 'start') {
+        stepCount += 1;
+        if (stepsEmpty.parentNode) stepsEmpty.remove();
+        const row = doc.createElement('div');
+        row.className = 'aib-step';
+        row.dataset.phase = 'start';
+        row.dataset.name = step.name;
+
+        const icon = doc.createElement('span');
+        icon.className = 'aib-step-icon';
+        icon.textContent = '⏳';
+
+        const name = doc.createElement('span');
+        name.className = 'aib-step-name';
+        name.textContent = step.name;
+
+        const detail = doc.createElement('span');
+        detail.className = 'aib-step-detail';
+        detail.textContent = safeDetail(step.args);
+
+        row.append(icon, name, detail);
+        stepsPane.appendChild(row);
+        stepsPane.scrollTop = stepsPane.scrollHeight;
+      } else {
+        // 找到同名且仍为 start 的最后一行，更新为完成态
+        const rows = Array.from(stepsPane.querySelectorAll('.aib-step')) as HTMLElement[];
+        for (let i = rows.length - 1; i >= 0; i--) {
+          const r = rows[i]!;
+          if (r.dataset.name === step.name && r.dataset.phase === 'start') {
+            r.dataset.phase = 'end';
+            const icon = r.querySelector('.aib-step-icon');
+            if (icon) icon.textContent = step.ok === false ? '✗' : '✓';
+            const detail = r.querySelector('.aib-step-detail');
+            if (detail) {
+              detail.textContent = safeDetail(step.summary);
+            }
+            break;
+          }
+        }
+      }
+      stepsToggle.dataset.hasSteps = 'true';
+      stepsToggle.textContent =
+        (stepsOpen ? '▾' : '▸') + ' 步骤' + (stepCount ? ` ${stepCount}` : '');
+    },
+    clearSteps() {
+      stepCount = 0;
+      stepsPane.innerHTML = '';
+      stepsEmpty.textContent = '暂无步骤。agent 调用工具时会显示在这里。';
+      stepsPane.appendChild(stepsEmpty);
+      stepsToggle.textContent = (stepsOpen ? '▾' : '▸') + ' 步骤';
+      stepsToggle.dataset.hasSteps = 'false';
+    },
+    setTrustOptions(level, ceiling) {
+      const hintFor = (n: number) => {
+        const found = TRUST_LEVELS.find((t) => t.level === n);
+        return found ? found.tip : '';
+      };
+      for (const b of trustButtons) {
+        const lv = Number(b.dataset.trust);
+        // 超出门禁的档位禁用 —— 漏斗的可视化
+        b.disabled = ceiling !== null && lv > ceiling;
+        b.setAttribute('aria-pressed', String(level === lv));
+      }
+      if (level !== null) {
+        const name = TRUST_LEVELS.find((t) => t.level === level)?.name ?? '';
+        trustHint.textContent = `当前：${name}（${hintFor(level)}）` +
+          (ceiling !== null && ceiling < 3 ? `　·　最高可到「${TRUST_LEVELS.find((t) => t.level === ceiling)?.name ?? ''}」` : '');
+      } else {
+        trustHint.textContent = '选择 AI 能替你做到哪一步';
+      }
+    },
+    onTrustChange(fn) {
+      callbacks.onTrustChange = fn;
     },
     destroy() {
       host.remove();

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://pi.dev/schemas/models.schema.json",
+  "providers": {
+    "local-cpa": {
+      "baseUrl": "http://localhost:8317/v1",
+      "api": "openai-completions",
+      "apiKey": "$CPA_API_KEY",
+      "models": [{ "id": "cc/deepseek/deepseek-v4.1-flash" }]
+    }
+  }
+}

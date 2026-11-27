@@ -18,7 +18,9 @@ const (
 	// MsgTrustSet 让前端在门禁范围内调整会话信任度（用户主动授权）。
 	// 服务端会再次收敛到 [1, MaxTrustLevel]。
 	MsgTrustSet = "trust.set"
-	MsgPing     = "ping"
+	// MsgClientLog 让前端把诊断日志上报到服务端（仅排查用）。
+	MsgClientLog = "client.log"
+	MsgPing      = "ping"
 )
 
 // 下行消息类型
@@ -33,10 +35,12 @@ const (
 	// MsgTurnStarted 在回合开始后立刻下发，携带 turnId。
 	// 让前端在收到第一个 delta 之前就能取消回合。
 	MsgTurnStarted = "turn.started"
-	MsgChatDelta   = "chat.delta"
-	MsgChatDone    = "chat.done"
-	MsgChatError   = "chat.error"
-	MsgError       = "error"
+	// MsgChatTool 下发 agent 的工具调用步骤（执行过程可视化）。
+	MsgChatTool  = "chat.tool"
+	MsgChatDelta = "chat.delta"
+	MsgChatDone  = "chat.done"
+	MsgChatError = "chat.error"
+	MsgError     = "error"
 )
 
 // Inbound 是浏览器 → 框架的统一信封。
@@ -59,8 +63,11 @@ type Inbound struct {
 	Capabilities      []string          `json:"capabilities,omitempty"`
 	// TrustLevel 是请求的信任度（"guide" / "assist" / "act"）。
 	// 实际生效值受站点配置上限约束，见 Config.MaxTrustLevel。
-	TrustLevel string       `json:"trustLevel,omitempty"`
-	Page       *PagePayload `json:"page,omitempty"`
+	// 类型是 json.RawMessage 而非 string：客户端可能发 "act" 也可能发 3。
+	// 用 string 会让数字形式整条消息解码失败并被丢弃（历史 bug：
+	// trust.set 收到 {"trustLevel":3} 直接 decode failed，按钮形同失效）。
+	TrustLevel json.RawMessage `json:"trustLevel,omitempty"`
+	Page       *PagePayload    `json:"page,omitempty"`
 	// tool.register / tool.unregister
 	Tools []ToolSpecPayload `json:"tools,omitempty"`
 	Names []string          `json:"names,omitempty"`
@@ -74,6 +81,9 @@ type Inbound struct {
 	Text        string           `json:"text,omitempty"`
 	Attachments []AttachmentWire `json:"attachments,omitempty"`
 	TurnID      string           `json:"turnId,omitempty"`
+	// client.log 诊断上报
+	LogMsg  string `json:"logMsg,omitempty"`
+	LogData string `json:"logData,omitempty"`
 	// ping
 	Ts int64 `json:"ts,omitempty"`
 }
@@ -101,6 +111,8 @@ type Outbound struct {
 	Names []string `json:"names,omitempty"`
 	// snapshot.request / conversation.switched
 	Reason string `json:"reason,omitempty"`
+	// chat.tool
+	Tool *ToolStepWire `json:"tool,omitempty"`
 	// chat.delta / chat.done / chat.error
 	TurnID     string `json:"turnId,omitempty"`
 	Text       string `json:"text,omitempty"`
@@ -159,6 +171,16 @@ type AnnotationsWire struct {
 	ReadOnlyHint    bool `json:"readOnlyHint,omitempty"`
 	DestructiveHint bool `json:"destructiveHint,omitempty"`
 	IdempotentHint  bool `json:"idempotentHint,omitempty"`
+}
+
+// ToolStepWire 是 agent 的工具调用步骤。
+type ToolStepWire struct {
+	Phase      string `json:"phase"`
+	Name       string `json:"name"`
+	Args       string `json:"args,omitempty"`
+	OK         bool   `json:"ok,omitempty"`
+	Summary    string `json:"summary,omitempty"`
+	DurationMs int64  `json:"durationMs,omitempty"`
 }
 
 // CredentialsWire 是下发给浏览器的凭证。

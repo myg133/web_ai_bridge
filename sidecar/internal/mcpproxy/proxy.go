@@ -196,3 +196,49 @@ func (p *Proxy) write(resp rpcResponse) {
 	defer p.writeMu.Unlock()
 	_, _ = p.cfg.Stdout.Write(append(b, '\n'))
 }
+
+// ListenNotifications 订阅上游 SSE 流，把服务端推送的通知转发到 stdout。
+//
+// 为什么必须做：框架在工具表变化时（如信任度调整）会推送
+// notifications/tools/list_changed。若不转发，agent 会一直持有旧的
+// 工具列表 —— 表现为「切到 act 档也调不到 click」。
+//
+// 该方法在独立 goroutine 中运行，失败不致命（只记录）。
+func (p *Proxy) ListenNotifications(ctx context.Context) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.cfg.UpstreamURL, nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("Accept", "text/event-stream")
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), p.cfg.MaxLineBytes)
+	for sc.Scan() {
+		line := bytes.TrimSpace(sc.Bytes())
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+		if len(payload) == 0 {
+			continue
+		}
+		// 原样转发：这是 JSON-RPC 通知（无 id），agent 侧会自己处理
+		p.writeRaw(payload)
+	}
+}
+
+// writeRaw 把原始 JSON 写一行到 stdout（供通知转发）。
+func (p *Proxy) writeRaw(payload []byte) {
+	p.writeMu.Lock()
+	defer p.writeMu.Unlock()
+	_, _ = p.cfg.Stdout.Write(append(payload, '\n'))
+}

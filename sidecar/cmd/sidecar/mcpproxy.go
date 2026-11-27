@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log/slog"
 	"os"
@@ -34,6 +35,11 @@ func runMCPProxy(args []string) int {
 		UpstreamURL: *upstream,
 		Stdout:      os.Stdout,
 	})
+
+	// 订阅上游 SSE：把 tools/list_changed 等通知转发给 agent。
+	// 不转发的话，agent 会一直持有旧工具表（信任度调整后调不到新工具）。
+	go p.ListenNotifications(context.Background())
+
 	if err := p.Run(os.Stdin); err != nil {
 		log.Error("mcp-proxy terminated", "err", err)
 		return 1

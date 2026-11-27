@@ -196,3 +196,60 @@ func TestEnvMapsByEngine(t *testing.T) {
 		t.Fatalf("default env should map to PI_CODING_AGENT_DIR, got %v", Env(dir, "x"))
 	}
 }
+
+// TestPrepareDisablesBuiltinTools 断言生成的 settings.json 里 defaultTools 为空。
+//
+// 为什么必须：pi 默认挂载 read/bash/edit/write，在网页助手场景下
+// 模型会去翻本地文件系统找「页面」（实测发生），甚至可能执行命令。
+func TestPrepareDisablesBuiltinTools(t *testing.T) {
+	tmpl := makeTemplate(t)
+	// 模板里故意带一些其他设置，验证不会被丢掉
+	if err := os.WriteFile(filepath.Join(tmpl, "settings.json"),
+		[]byte(`{"defaultProvider":"x","defaultModel":"m","theme":"dark"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := Prepare(Options{
+		WorkRoot: t.TempDir(), SessionID: "s",
+		TemplateAgentDir: tmpl, SidecarBinary: "/bin/s", UpstreamURL: "http://x/mcp/s",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	raw, err := os.ReadFile(filepath.Join(dir, "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+
+	tools, ok := got["defaultTools"].([]any)
+	if !ok {
+		t.Fatalf("defaultTools must be an empty array, got %v", got["defaultTools"])
+	}
+	if len(tools) != 0 {
+		t.Fatalf("defaultTools must be empty, got %v", tools)
+	}
+	// 其他设置必须保留
+	if got["defaultProvider"] != "x" || got["defaultModel"] != "m" {
+		t.Fatalf("other settings lost: %v", got)
+	}
+}
+
+// TestDisableBuiltinToolsRejectsBadJSON 断言模板 settings.json 损坏时明确报错。
+func TestDisableBuiltinToolsRejectsBadJSON(t *testing.T) {
+	tmpl := makeTemplate(t)
+	if err := os.WriteFile(filepath.Join(tmpl, "settings.json"), []byte(`{bad`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := Prepare(Options{
+		WorkRoot: t.TempDir(), SessionID: "s",
+		TemplateAgentDir: tmpl, SidecarBinary: "/bin/s", UpstreamURL: "http://x/mcp/s",
+	})
+	if err == nil {
+		t.Fatal("expected error for invalid settings.json")
+	}
+}

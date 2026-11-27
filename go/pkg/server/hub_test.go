@@ -207,14 +207,20 @@ func TestDetachPageRemovesTools(t *testing.T) {
 
 	_ = c.Close(websocket.StatusNormalClosure, "")
 
+	// 新模型：断线后页面记录**保留**（pageId 稳定），但工具被摘除
+	//（离线页面不能执行工具）。
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		if got := hub.PagesOfSession(ready.SessionID); len(got) == 0 {
+		if len(hub.Registry().PageTools(ready.PageID)) == 0 {
+			// 页面仍在会话里，只是离线
+			if got := hub.PagesOfSession(ready.SessionID); len(got) == 0 {
+				t.Fatal("page record should be kept for pageId stability")
+			}
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("page must be detached after close")
+	t.Fatal("tools must be removed after page goes offline")
 }
 
 // TestTokenIsNotUsedAsUserID 断言：凭证与身份严格分离。

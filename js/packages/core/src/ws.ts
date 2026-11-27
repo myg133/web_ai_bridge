@@ -34,6 +34,16 @@ export interface AiClientOptions {
   capabilities?: string[];
   page?: PageInfo;
   /**
+   * 是否把 clientId / sessionId 持久化到 localStorage，默认 true。
+   *
+   * 为什么需要：同一浏览器的多个标签页属于同一个用户、同一个对话。
+   * 不持久化的话刷新就换新会话（工具表、历史全丢），
+   * 多个标签页各自建会话还会导致「AI 只看到其中一个页面」。
+   */
+  persistSession?: boolean;
+  /** 存储键前缀，默认 "aibridge"。多实例并存时可区分。 */
+  storageKey?: string;
+  /**
    * 请求的初始信任度。实际生效值会被服务端门禁收敛，
    * 以 page.ready 下发的 trustLevel 为准。
    */
@@ -122,10 +132,95 @@ export class AiClient {
   private readonly subscribers = new Set<(msg: OutboundMessage) => void>();
 
   constructor(options: AiClientOptions, handlers: AiClientHandlers = {}) {
-    this.opts = options;
+    this.opts = { ...options };
     this.factory = options.socketFactory ?? defaultSocketFactory;
     this.handlers = handlers;
     this.onInvoke = handlers.onInvoke;
+    this.restoreSession();
+  }
+
+  /** storage() 返回可用的 localStorage（隐私模式/SSR 下可能没有）。 */
+  private storage(): Storage | null {
+    if (this.opts.persistSession === false) return null;
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      return localStorage;
+    } catch {
+      return null;
+    }
+  }
+
+  /** tagStorage 返回本标签页独占的 storage（sessionStorage）。 */
+  private tagStorage(): Storage | null {
+    if (this.opts.persistSession === false) return null;
+    try {
+      if (typeof sessionStorage === 'undefined') return null;
+      return sessionStorage;
+    } catch {
+      return null;
+    }
+  }
+
+  private key(name: string): string {
+    return `${this.opts.storageKey ?? 'aibridge'}.${name}`;
+  }
+
+  /**
+   * restoreSession 从 localStorage 恢复 clientId 与 sessionId。
+   *
+   * clientId 必须稳定：服务端用它识别「同一个浏览器页面重连」，
+   * 从而保留 pageId 与工具绑定。每次生成新 clientId 会让重连
+   * 变成「新页面加入会话」，累积出一堆僵尸页面。
+   */
+  private restoreSession(): void {
+    const st = this.storage();
+    if (!st) return;
+    try {
+      // clientId 用 sessionStorage：每个标签页是独立的「页面」，
+      // 共用 clientId 会让服务端把新标签页当成「同一页面重连」，
+      // 后连的覆盖先连的，导致前一个标签页的工具失效。
+      const ss = this.tagStorage();
+      const savedClient = ss?.getItem(this.key('clientId'));
+      if (savedClient) {
+        this.opts.clientId = savedClient;
+      } else {
+        ss?.setItem(this.key('clientId'), this.opts.clientId);
+      }
+      // 显式传入的 sessionId 优先于存储值（用于「恢复历史对话」场景）
+      if (!this.opts.sessionId) {
+        const savedSession = st.getItem(this.key('sessionId'));
+        if (savedSession) this.opts.sessionId = savedSession;
+      }
+    } catch {
+      /* 忽略存储异常 */
+    }
+  }
+
+  /** saveSession 持久化会话 id（page.ready 时调用）。 */
+  private saveSession(sessionId: string): void {
+    const st = this.storage();
+    if (!st || !sessionId) return;
+    try {
+      st.setItem(this.key('sessionId'), sessionId);
+    } catch {
+      /* 忽略 */
+    }
+  }
+
+  /**
+   * clearSession 清除持久化的会话（用于「新建对话」）。
+   *
+   * 下次连接会自动新建会话。clientId 保留 —— 它标识「这个浏览器页面」。
+   */
+  clearSession(): void {
+    const st = this.storage();
+    if (!st) return;
+    try {
+      st.removeItem(this.key('sessionId'));
+    } catch {
+      /* 忽略 */
+    }
+    this.opts.sessionId = undefined;
   }
 
   /** connect 建立连接并发送 page.hello。 */
@@ -165,7 +260,10 @@ export class AiClient {
       }
       if (msg.type === MessageType.PageReady) {
         // 服务端可能分配/纠正 sessionId，记录下来供重连使用
-        if (msg.sessionId) this.opts.sessionId = msg.sessionId;
+        if (msg.sessionId) {
+          this.opts.sessionId = msg.sessionId;
+          this.saveSession(msg.sessionId);
+        }
         this.applyTrust(msg.trustLevel, msg.maxTrustLevel);
         this.handlers.onReady?.(msg);
       } else if (msg.type === MessageType.ToolInvoke) {
@@ -251,6 +349,20 @@ export class AiClient {
     }
   }
 
+  /**
+   * reportLog 把诊断信息上报到服务端（仅排查用）。
+   *
+   * 前端日志只在浏览器里，用户复制粘贴成本高；
+   * 上报到服务端后运维可直接在日志里看到完整链路。
+   */
+  reportLog(msg: string, data?: unknown): void {
+    this.send({
+      type: MessageType.ClientLog,
+      logMsg: msg,
+      logData: data === undefined ? '' : String(JSON.stringify(data)).slice(0, 500),
+    });
+  }
+
   /** trustState 返回当前信任度状态（未连接时为 null 值）。 */
   trustState(): TrustState {
     return { level: this.trustLevel, ceiling: this.maxTrustLevel };
@@ -274,7 +386,42 @@ export class AiClient {
    * 服务端会再次收敛到门禁内，实际结果通过 onTrustChanged 回调返回。
    */
   setTrust(level: TrustLevel): void {
-    this.send({ type: MessageType.TrustSet, trustLevel: level });
+    // eslint-disable-next-line no-console
+    console.log('[AIB] AiClient.setTrust', { level, before: this.trustState() });
+    // 乐观更新：立即反映到本地状态并通知 UI。
+    //
+    // 不这样做的话，用户点按钮后到服务端回执之间会有一段「没反应」的窗口
+    // （首次回合可能几百毫秒），体验上像按钮坏了。
+    // 服务端随后回的 trust.changed 会以真实值校正（可能被门禁压低）。
+    const clamped = Math.min(level, this.maxTrustLevel ?? 3) as TrustLevel;
+    if (clamped !== this.trustLevel) {
+      this.trustLevel = clamped;
+      const state = this.trustState();
+      this.trustListeners.forEach((fn) => fn(state));
+    }
+    const ok = this.rawSend({ type: MessageType.TrustSet, trustLevel: level });
+    // eslint-disable-next-line no-console
+    console.log('[AIB] trust.set 已发送', { ok, state: this.trustState() });
+  }
+
+  /** rawSend 发送并返回是否真的写入 socket（诊断用）。 */
+  private rawSend(msg: InboundMessage): boolean {
+    const socket = this.socket;
+    if (!socket) {
+      // eslint-disable-next-line no-console
+      console.warn('[AIB] rawSend: socket 为空，消息被缓冲', msg.type);
+      this.pending.push(msg);
+      return false;
+    }
+    const rs = (socket as unknown as { readyState?: number }).readyState;
+    if (rs === 0) {
+      // eslint-disable-next-line no-console
+      console.warn('[AIB] rawSend: socket CONNECTING，消息被缓冲', msg.type);
+      this.pending.push(msg);
+      return false;
+    }
+    socket.send(JSON.stringify(msg));
+    return true;
   }
 
   /** onTrustChanged 订阅信任度变化，返回取消订阅函数。 */

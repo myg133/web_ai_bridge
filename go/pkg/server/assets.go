@@ -55,8 +55,10 @@ func writeJavascript(w http.ResponseWriter, body []byte) {
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	// 允许跨域引用：embed.js 的本意就是被任意宿主站点加载。
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	// 版本化引用时可长缓存；当前保守设 5 分钟，兼顾迭代与性能。
-	w.Header().Set("Cache-Control", "public, max-age=300")
+	// embed.js 会随框架发布更新。缓存会让用户拿到旧版本、
+	// 表现为「新功能不生效」且极难排查（本地开发尤其明显）。
+	// 因此要求每次回源校验；生产可在外层 CDN 加版本化 URL。
+	w.Header().Set("Cache-Control", "no-cache, must-revalidate")
 	_, _ = w.Write(body)
 }
 

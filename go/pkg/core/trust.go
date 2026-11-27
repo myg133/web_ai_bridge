@@ -1,6 +1,9 @@
 package core
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // TrustLevel 表示对 AI 的信任程度，决定它被允许执行哪些副作用。
 //
@@ -35,6 +38,34 @@ func (t TrustLevel) String() string {
 	default:
 		return fmt.Sprintf("trust(%d)", int(t))
 	}
+}
+
+// ParseTrustJSON 解析协议里的 trustLevel 字段。
+//
+// 客户端可能发 "act" 也可能发 3 —— 两种都必须接受。
+// 历史 bug：字段声明为 string，收到数字时**整条消息解码失败**
+// 并被静默丢弃（trust.set 从未生效，按钮形同失效）。
+func ParseTrustJSON(raw json.RawMessage) (TrustLevel, error) {
+	if len(raw) == 0 {
+		return 0, nil
+	}
+	// 先尝试字符串
+	var s string
+	if err := json.Unmarshal(raw, &s); err == nil {
+		return ParseTrustLevel(s)
+	}
+	// 再尝试数字
+	var n int
+	if err := json.Unmarshal(raw, &n); err == nil {
+		if n == 0 {
+			return 0, nil
+		}
+		if n < 1 || n > 3 {
+			return 0, fmt.Errorf("invalid trust level %d: must be 1, 2, or 3", n)
+		}
+		return TrustLevel(n), nil
+	}
+	return 0, fmt.Errorf("invalid trustLevel: %s", string(raw))
 }
 
 // ParseTrustLevel 解析配置里的字符串。

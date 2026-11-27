@@ -196,3 +196,45 @@ func TestParserFactoryMatchesConfigKnownParsers(t *testing.T) {
 		t.Fatal("parserFactory should reject unknown names")
 	}
 }
+
+func TestPiParserEmitsToolSteps(t *testing.T) {
+	// tool_execution_start
+	start := []byte(`{"type":"tool_execution_start","toolCallId":"c1","toolName":"mcp__aibridge__read_page","args":{}}`)
+	evs, err := piParser{}.Parse(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Type != core.ChatEventTool {
+		t.Fatalf("expected tool event, got %+v", evs)
+	}
+	if evs[0].Tool.Phase != "start" || evs[0].Tool.Name != "read_page" {
+		t.Fatalf("unexpected step: %+v", evs[0].Tool)
+	}
+
+	// tool_execution_end
+	end := []byte(`{"type":"tool_execution_end","toolCallId":"c1","toolName":"mcp__aibridge__read_page","result":{"content":[{"type":"text","text":"{\"elements\":[]}"}]}}`)
+	evs, err = piParser{}.Parse(end)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(evs) != 1 || evs[0].Tool.Phase != "end" {
+		t.Fatalf("unexpected: %+v", evs)
+	}
+	if !evs[0].Tool.OK || evs[0].Tool.Summary == "" {
+		t.Fatalf("end step should carry result: %+v", evs[0].Tool)
+	}
+}
+
+func TestCleanToolName(t *testing.T) {
+	cases := map[string]string{
+		"mcp__aibridge__read_page":    "read_page",
+		"mcp__aibridge__order.submit": "order.submit",
+		"read_page":                   "read_page",
+		"":                            "",
+	}
+	for in, want := range cases {
+		if got := cleanToolName(in); got != want {
+			t.Errorf("cleanToolName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}

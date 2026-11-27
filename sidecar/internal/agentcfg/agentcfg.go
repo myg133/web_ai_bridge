@@ -89,6 +89,9 @@ func Prepare(opts Options) (string, error) {
 	if err := writeMCPConfig(agentDir, opts); err != nil {
 		return "", err
 	}
+	if err := disableBuiltinTools(agentDir); err != nil {
+		return "", err
+	}
 	return agentDir, nil
 }
 
@@ -150,8 +153,12 @@ func writeMCPConfig(agentDir string, opts Options) error {
 					"--session", opts.SessionID,
 					"--upstream", opts.UpstreamURL,
 				},
-				Exposure:    "direct",
-				Description: "AI-Bridge page tools: read and operate the user's current page",
+				Exposure: "direct",
+				// 说明要具体到「这是一个活着的网页」，否则 coding agent 会
+				// 跑去翻本地文件系统找「页面」。
+				Description: "A LIVE WEB PAGE the user is looking at right now. " +
+					"Call read_page to see its elements, then highlight/fill/click them. " +
+					"Do NOT search the local filesystem — the page is not a file.",
 			},
 		},
 	}
@@ -162,6 +169,37 @@ func writeMCPConfig(agentDir string, opts Options) error {
 	path := filepath.Join(agentDir, "mcp.json")
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		return fmt.Errorf("agentcfg: write mcp.json: %w", err)
+	}
+	return nil
+}
+
+// disableBuiltinTools 把 settings.json 的 defaultTools 清空。
+//
+// 为什么必须做：pi 是 coding agent，默认挂载 read / bash / edit / write。
+// 在「网页助手」场景下这些工具既无关又危险 —— 模型会去翻本地文件系统
+// 找「页面」（实测发生过），甚至可能执行命令。
+//
+// defaultTools 只控制**内置工具**，不影响 MCP 工具（由 exposure 决定），
+// 因此清空后 agent 仍然能通过 MCP 操作网页。
+func disableBuiltinTools(agentDir string) error {
+	path := filepath.Join(agentDir, "settings.json")
+
+	// 保留模板里的其他设置（provider/model 等），只覆盖 defaultTools
+	settings := map[string]any{}
+	if raw, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(raw, &settings); err != nil {
+			// 模板里的 JSON 损坏：不静默失败，而是明确报错
+			return fmt.Errorf("agentcfg: settings.json in template is not valid JSON: %w", err)
+		}
+	}
+	settings["defaultTools"] = []string{}
+
+	out, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil {
+		return fmt.Errorf("agentcfg: marshal settings.json: %w", err)
+	}
+	if err := os.WriteFile(path, out, 0o600); err != nil {
+		return fmt.Errorf("agentcfg: write settings.json: %w", err)
 	}
 	return nil
 }

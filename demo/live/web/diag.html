@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AI-Bridge 诊断</title>
+<style>
+  body { font-family: ui-monospace, Menlo, monospace; font-size: 13px; padding: 20px; background:#0f172a; color:#e2e8f0; }
+  h1 { font-size:16px; color:#7dd3fc; }
+  .box { background:#1e293b; border-radius:8px; padding:12px; margin-bottom:12px; }
+  .k { color:#94a3b8; }
+  .v { color:#fbbf24; }
+  .ok { color:#4ade80; }
+  .bad { color:#f87171; }
+  button { background:#2563eb; color:#fff; border:none; padding:8px 16px; border-radius:6px; cursor:pointer; margin:4px; }
+  button:disabled { opacity:.4; cursor:not-allowed; }
+  pre { background:#0b1220; padding:10px; border-radius:6px; overflow:auto; margin:0; white-space:pre-wrap; }
+</style>
+</head>
+<body>
+<h1>AI-Bridge 诊断</h1>
+<p style="color:#94a3b8;font-size:12px">← <a href="/" style="color:#7dd3fc">返回订单演示页</a>（AI 只能操作当前打开的那个页面）</p>
+
+<div class="box">
+  <div><span class="k">embed 版本：</span><span id="ver" class="v">检测中…</span></div>
+  <div><span class="k">服务端地址：</span><span class="v" id="bridge">http://127.0.0.1:8080</span></div>
+  <div><span class="k">WS 状态：</span><span id="wsstate" class="v">—</span></div>
+</div>
+
+<div class="box">
+  <div class="k">信任度</div>
+  <div style="margin:8px 0">
+    <span class="k">当前 level：</span><span id="lvl" class="v">—</span>　
+    <span class="k">门禁 ceiling：</span><span id="ceil" class="v">—</span>
+  </div>
+  <div>
+    <button data-lv="1">setTrust(1 指引)</button>
+    <button data-lv="2">setTrust(2 提示)</button>
+    <button data-lv="3">setTrust(3 提交)</button>
+  </div>
+</div>
+
+<div class="box">
+  <div class="k">浮层内的按钮（真实 DOM 状态）</div>
+  <pre id="btns">—</pre>
+</div>
+
+<div class="box">
+  <div class="k">事件日志</div>
+  <pre id="log">—</pre>
+</div>
+
+<div class="box">
+  <div class="k">完整前端日志（localStorage 里的 [AIB] 记录）</div>
+  <div style="margin:8px 0">
+    <button id="showlog">刷新日志</button>
+    <button id="copylog">复制全部</button>
+    <button id="clearlog">清空</button>
+  </div>
+  <pre id="logview" style="max-height:320px">点「刷新日志」查看</pre>
+</div>
+
+<script>
+function renderLogView() {
+  let lines = [];
+  try { lines = JSON.parse(localStorage.getItem('__aibLog') ?? '[]'); } catch {}
+  const el = document.getElementById('logview');
+  el.textContent = lines.length === 0 ? '（暂无日志）' : lines.join(String.fromCharCode(10));
+  el.scrollTop = el.scrollHeight;
+}
+document.getElementById('showlog').addEventListener('click', renderLogView);
+document.getElementById('clearlog').addEventListener('click', () => {
+  localStorage.removeItem('__aibLog'); renderLogView();
+});
+document.getElementById('copylog').addEventListener('click', async () => {
+  const el = document.getElementById('logview');
+  try {
+    await navigator.clipboard.writeText(el.textContent ?? '');
+    el.textContent = '（已复制到剪贴板）' + String.fromCharCode(10,10) + (el.textContent ?? '');
+  } catch {
+    el.textContent = '（复制失败，请手动全选）' + String.fromCharCode(10,10) + (el.textContent ?? '');
+  }
+});
+setInterval(renderLogView, 1000);
+</script>
+
+<script>
+const logEl = document.getElementById('log');
+function log(msg) {
+  const t = new Date().toLocaleTimeString();
+  logEl.textContent = (logEl.textContent === '—' ? '' : logEl.textContent) + `[${t}] ${msg}\n`;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+function refresh() {
+  const api = window.AiBridge;
+  document.getElementById('ver').textContent = api ? api.version : '未加载';
+  const client = api && api.instance && api.instance.client;
+  if (!client) { log('client 尚未就绪'); return; }
+  const st = client.trustState();
+  document.getElementById('lvl').textContent = st.level ?? 'null';
+  document.getElementById('ceil').textContent = st.ceiling ?? 'null';
+  document.getElementById('lvl').className = st.level ? 'ok' : 'bad';
+
+  // 真实浮层按钮状态
+  const host = document.getElementById('ai-bridge-widget-host');
+  if (!host || !host.shadowRoot) {
+    document.getElementById('btns').textContent = '浮层不存在';
+    return;
+  }
+  const btns = [...host.shadowRoot.querySelectorAll('.aib-trust-btn')];
+  document.getElementById('btns').textContent = btns.length === 0
+    ? '浮层里没有 .aib-trust-btn（说明加载的是旧版 embed.js）'
+    : btns.map(b => `${b.textContent}: disabled=${b.disabled} pressed=${b.getAttribute('aria-pressed')}`).join('\n');
+}
+
+setTimeout(() => {
+  const api = window.AiBridge;
+  if (!api) { log('❌ AiBridge 全局对象不存在 —— embed.js 没执行'); return; }
+  log('✓ embed.js 已加载 version=' + api.version);
+
+  const client = api.instance && api.instance.client;
+  if (client) {
+    client.onTrustChanged(st => { log(`trust.changed → level=${st.level} ceiling=${st.ceiling}`); refresh(); });
+    log('已订阅 trust.changed');
+  } else {
+    log('⚠ instance/client 不存在');
+  }
+  refresh();
+
+  // 诊断按钮
+  document.querySelectorAll('[data-lv]').forEach(b => {
+    b.addEventListener('click', () => {
+      const lv = Number(b.dataset.lv);
+      log(`▶ 点击 setTrust(${lv})`);
+      const c = api.instance && api.instance.client;
+      if (!c) { log('  ❌ client 不存在'); return; }
+      if (typeof c.setTrust !== 'function') { log('  ❌ setTrust 不是函数（旧版 embed.js）'); return; }
+      c.setTrust(lv);
+      log('  已调用 setTrust，本地状态应立即变化');
+      setTimeout(refresh, 100);
+      setTimeout(() => {
+        const s2 = c.trustState();
+        log(`  300ms 后 level=${s2.level}（若仍是旧值说明服务端未回执）`);
+        refresh();
+      }, 300);
+    });
+  });
+}, 1500);
+</script>
+
+<script src="http://127.0.0.1:8080/embed.js" data-bridge="http://127.0.0.1:8080" data-site="demo" data-user-id="diag-user" data-title="诊断" data-trust="2"></script>
+</body>
+</html>

@@ -27,6 +27,16 @@ type piEnvelope struct {
 		Delta string `json:"delta"`
 	} `json:"assistantMessageEvent"`
 
+	// tool_execution_start / tool_execution_end
+	ToolCallID string          `json:"toolCallId"`
+	ToolName   string          `json:"toolName"`
+	Args       json.RawMessage `json:"args"`
+	Result     *struct {
+		Content []struct {
+			Text string `json:"text"`
+		} `json:"content"`
+	} `json:"result"`
+
 	Aborted bool `json:"aborted"`
 }
 
@@ -47,6 +57,31 @@ func (piParser) Parse(line []byte) ([]core.ChatEvent, error) {
 			}}, nil
 		}
 		return nil, nil
+
+	case "tool_execution_start":
+		return []core.ChatEvent{{
+			Type: core.ChatEventTool,
+			Tool: &core.ToolStep{
+				Phase: "start",
+				Name:  cleanToolName(env.ToolName),
+				Args:  truncate(string(env.Args), 200),
+			},
+		}}, nil
+
+	case "tool_execution_end":
+		summary := ""
+		if env.Result != nil && len(env.Result.Content) > 0 {
+			summary = truncate(env.Result.Content[0].Text, 300)
+		}
+		return []core.ChatEvent{{
+			Type: core.ChatEventTool,
+			Tool: &core.ToolStep{
+				Phase:   "end",
+				Name:    cleanToolName(env.ToolName),
+				OK:      true,
+				Summary: summary,
+			},
+		}}, nil
 
 	case "agent_settled":
 		reason := core.StopEndTurn
@@ -72,6 +107,35 @@ func (piParser) SessionID(line []byte) string {
 		return env.ID
 	}
 	return ""
+}
+
+// cleanToolName 去掉 MCP 的 mcp__<server>__ 前缀，让 UI 显示更干净。
+func cleanToolName(name string) string {
+	const prefix = "mcp__"
+	if len(name) > len(prefix) && name[:len(prefix)] == prefix {
+		rest := name[len(prefix):]
+		if i := indexOfDoubleUnderscore(rest); i >= 0 {
+			return rest[i+2:]
+		}
+		return rest
+	}
+	return name
+}
+
+func indexOfDoubleUnderscore(s string) int {
+	for i := 0; i+1 < len(s); i++ {
+		if s[i] == '_' && s[i+1] == '_' {
+			return i
+		}
+	}
+	return -1
+}
+
+func truncate(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "…"
 }
 
 var _ Parser = piParser{}

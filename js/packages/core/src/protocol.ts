@@ -44,6 +44,16 @@ export interface UIPayload {
   payload?: unknown;
 }
 
+/** 一次工具调用步骤（用于展示 agent 执行过程）。 */
+export interface ToolStep {
+  phase: 'start' | 'end';
+  name: string;
+  args?: string;
+  ok?: boolean;
+  summary?: string;
+  durationMs?: number;
+}
+
 export interface ToolResult {
   ok: boolean;
   data?: unknown;
@@ -72,7 +82,12 @@ export interface InboundMessage {
   clientId?: string;
   /** page.hello 的初始信任度声明，或 trust.set 的目标值。 */
   trustLevel?: TrustLevel | string;
+  /** client.log 诊断上报 */
+  logMsg?: string;
+  logData?: string;
   sessionId?: string;
+  /** agent 执行步骤（type === 'tool' 时存在）。 */
+  tool?: ToolStep;
   /** 租户站点标识（服务端以 Origin 为主判据，此值作参考）。 */
   site?: string;
   /**
@@ -110,6 +125,8 @@ export interface OutboundMessage {
   trustLevel?: TrustLevel | string;
   /** page.ready / trust.changed 下发：站点门禁允许的最高信任度。 */
   maxTrustLevel?: TrustLevel | string;
+  /** agent 执行步骤（type === 'tool' 时存在）。 */
+  tool?: ToolStep;
   invokeId?: string;
   name?: string;
   args?: unknown;
@@ -136,11 +153,13 @@ export const MessageType = {
   PageReady: 'page.ready',
   TrustChanged: 'trust.changed',
   TrustSet: 'trust.set',
+  ClientLog: 'client.log',
   ToolInvoke: 'tool.invoke',
   ToolRevoke: 'tool.revoke',
   ConversationSwitched: 'conversation.switched',
   SnapshotRequest: 'snapshot.request',
   TurnStarted: 'turn.started',
+  ChatTool: 'chat.tool',
   ChatDelta: 'chat.delta',
   ChatDone: 'chat.done',
   ChatError: 'chat.error',

@@ -22,6 +22,8 @@ export interface ChatEvents {
   delta: ChatDelta;
   done: ChatDone;
   error: ChatErrorEvent;
+  /** agent 的工具调用步骤（执行过程可视化）。 */
+  tool: { turnId: string; step: import('./protocol').ToolStep };
 }
 
 type Listener<K extends keyof ChatEvents> = (payload: ChatEvents[K]) => void;
@@ -98,6 +100,12 @@ export class ChatClient {
           text,
           stopReason: (msg.stopReason as StopReason) ?? 'end_turn',
         });
+        return;
+      }
+      case MessageType.ChatTool: {
+        if (msg.tool) {
+          this.emit('tool', { turnId, step: msg.tool });
+        }
         return;
       }
       case MessageType.ChatError: {

@@ -61,13 +61,16 @@ func (s *ConversationSession) HistorySnapshot() []Message {
 
 // PageConnection 是一个物理浏览器页面的连接态。
 type PageConnection struct {
-	ID           string
-	ClientID     string
-	SessionID    string
-	SiteID       string
-	UserID       string
-	Page         PageInfo
-	ConnectedAt  time.Time
+	ID          string
+	ClientID    string
+	SessionID   string
+	SiteID      string
+	UserID      string
+	Page        PageInfo
+	ConnectedAt time.Time
+	// Connected 表示该页面当前是否有活跃连接。
+	// 页面记录在断线后保留（pageId 稳定），仅标记为 false。
+	Connected    bool
 	Capabilities []string
 	Bindings     map[string]*Binding
 }

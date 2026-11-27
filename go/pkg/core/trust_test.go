@@ -251,3 +251,47 @@ func TestCatalogShowsAllAtAct(t *testing.T) {
 		t.Fatalf("expected all 3 tools at act trust, got %d", len(tools))
 	}
 }
+
+// TestParseTrustJSONAcceptsBothForms 断言 trustLevel 字段既能收字符串
+// 也能收数字。
+//
+// 历史 bug：Inbound.TrustLevel 声明为 string，前端发 {"trustLevel":3}
+// 时整条消息 JSON 解码失败并被丢弃 —— trust.set 从未生效，
+// 表现为「点按钮没反应」，且服务端只留一条 debug 级日志。
+func TestParseTrustJSONAcceptsBothForms(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want TrustLevel
+	}{
+		{`"act"`, TrustAct},
+		{`"guide"`, TrustGuide},
+		{`"assist"`, TrustAssist},
+		{`3`, TrustAct},
+		{`1`, TrustGuide},
+		{`2`, TrustAssist},
+		{``, 0},
+	}
+	for _, c := range cases {
+		got, err := ParseTrustJSON([]byte(c.raw))
+		if c.raw == `` {
+			if err != nil {
+				t.Errorf("empty should not error: %v", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("ParseTrustJSON(%s) error: %v", c.raw, err)
+			continue
+		}
+		if got != c.want {
+			t.Errorf("ParseTrustJSON(%s) = %v, want %v", c.raw, got, c.want)
+		}
+	}
+
+	// 非法值
+	for _, bad := range []string{`9`, `-1`, `"god"`} {
+		if _, err := ParseTrustJSON([]byte(bad)); err == nil {
+			t.Errorf("ParseTrustJSON(%s) should error", bad)
+		}
+	}
+}

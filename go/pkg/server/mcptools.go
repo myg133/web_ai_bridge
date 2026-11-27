@@ -88,16 +88,31 @@ func toMCPResult(res core.ToolResult) mcpCallResult {
 }
 
 // listPagesResult 构造 list_pages 的返回数据。
+//
+// 关键：toolNames 必须与 tools/list 完全一致 —— 只列**当前信任度允许**的工具。
+// 若这里列出全部注册工具，模型会以为能调用实际不可用的工具
+// （例如被信任度过滤掉的 click），从而做出错误判断。
 func listPagesResult(hub *Hub, sessionID string) []map[string]any {
-	if _, ok := hub.Session(sessionID); !ok {
+	sess, ok := hub.Session(sessionID)
+	if !ok {
 		return nil
 	}
 	active := hub.ActivePageOfSession(sessionID)
+
+	// 用 Catalog.Expose 得到「模型真正可见」的工具，再按页分组。
+	// 这是唯一与 tools/list 同源的来源。
+	visible := map[string][]string{}
+	for _, et := range hub.Catalog().Expose(sess) {
+		if et.Scope == core.ScopePage && et.PageID != "" && et.Spec != nil {
+			visible[et.PageID] = append(visible[et.PageID], et.Spec.Name)
+		}
+	}
+
 	out := []map[string]any{}
 	for _, pid := range hub.PagesOfSession(sessionID) {
-		names := []string{}
-		for _, spec := range hub.Registry().PageTools(pid) {
-			names = append(names, spec.Name)
+		names := visible[pid]
+		if names == nil {
+			names = []string{}
 		}
 		out = append(out, map[string]any{
 			"pageId":    pid,

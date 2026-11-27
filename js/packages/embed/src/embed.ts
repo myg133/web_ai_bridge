@@ -1,7 +1,7 @@
 import { AiClient, ChatClient, ToolHost } from '@ai-bridge/core';
 import { mountAi } from '@ai-bridge/dom';
 import type { EmbedConfig } from './config';
-import { bindChat, createWidget } from './widget';
+import { bindChat, createWidget, dlog, setLogReporter } from './widget';
 import type { Widget } from './widget';
 
 /**
@@ -56,6 +56,7 @@ export function createEmbed(opts: CreateEmbedOptions): EmbedHandle {
     credentialType: config.credentialType,
     credentialHeaders: config.headers,
     site: config.site,
+    ...(config.trust ? { trustLevel: config.trust as 1 | 2 | 3 } : {}),
     capabilities: ['dom', 'chat'],
     page: {
       route: win.location?.pathname,
@@ -82,12 +83,43 @@ export function createEmbed(opts: CreateEmbedOptions): EmbedHandle {
     const created = createWidget(config, doc);
     widget = created.widget;
     created.callbacks.onSubmit = (text) => {
+      // 新回合：清空上一轮的执行步骤
+      widget?.clearSteps();
       widget?.setBusy(true);
       widget?.startAssistant();
       chat.send(text);
     };
     created.callbacks.onCancel = () => chat.cancel();
-    unbind = bindChat(widget, chat);
+
+    // 信任度：把后端门禁与当前档位渲染到 chatbox 内。
+    // 用户在这里授权 —— 这是对话的一部分，不属于业务页面。
+    const syncTrust = () => {
+      const st = client.trustState();
+      widget!.setTrustOptions(st.level, st.ceiling);
+    };
+    created.callbacks.onTrustChange = (level) => {
+      dlog('setTrust 请求', { level });
+      try {
+        client.setTrust(level as 1 | 2 | 3);
+        dlog('✓ setTrust 已调用', { state: client.trustState() });
+      } catch (err) {
+        dlog('❌ setTrust 抛错', { err: String(err) });
+      }
+    };
+    client.onTrustChanged((st) => {
+      dlog('收到 trust.changed', st);
+      syncTrust();
+    });
+    // 初次同步（连接后 page.ready 也可能还没到，先渲染未连接态）
+    syncTrust();
+
+    // agent 执行步骤 → 折叠面板
+    const offTool = chat.on('tool', ({ step }) => widget?.addStep(step));
+    const baseUnbind = bindChat(widget, chat);
+    unbind = () => {
+      offTool();
+      baseUnbind();
+    };
   } else {
     // headless 模式也要让流式事件可被外部消费，但 busy 状态由外部管理
     unbind = bindChat(
@@ -102,12 +134,20 @@ export function createEmbed(opts: CreateEmbedOptions): EmbedHandle {
         showError: () => {},
         showSystem: () => {},
         setBusy: () => {},
+        setTrustOptions: () => {},
+        onTrustChange: () => {},
+        addStep: () => {},
+        clearSteps: () => {},
         destroy: () => {},
       },
       chat,
     );
   }
 
+  // 把 dlog 接到 WS 上报通道，前端日志实时进后端
+  setLogReporter((m, d) => client.reportLog(m, d));
+
+  dlog('连接中', { url: config.wsUrl, trust: config.trust });
   client.connect();
   mounted.sync();
 

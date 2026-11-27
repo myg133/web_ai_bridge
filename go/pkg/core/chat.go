@@ -15,6 +15,9 @@ const (
 	ChatEventDone ChatEventType = "done"
 	// ChatEventError 表示回合异常结束。
 	ChatEventError ChatEventType = "error"
+	// ChatEventTool 表示 agent 的一次工具调用（用于展示执行步骤）。
+	// 它不是文本增量，前端应把它渲染成步骤而不是消息气泡。
+	ChatEventTool ChatEventType = "tool"
 )
 
 // StopReason 描述回合结束的原因。
@@ -74,11 +77,29 @@ type ChatEvent struct {
 	Text       string        `json:"text,omitempty"`
 	StopReason StopReason    `json:"stopReason,omitempty"`
 	Message    string        `json:"message,omitempty"`
+	// Tool 非空时表示一次工具调用步骤（Type == ChatEventTool）。
+	Tool *ToolStep `json:"tool,omitempty"`
 	// Binding 非空时表示外部 agent 的会话绑定（M6.2 起使用）。
 	//
 	// 该事件只由框架消费（写入 ConversationSession），**不转发给浏览器** ——
 	// agent 的内部会话 id 不应暴露到前端。
 	Binding *AgentBinding `json:"binding,omitempty"`
+}
+
+// ToolStep 描述 agent 的一次工具调用，供 UI 展示「执行步骤」。
+type ToolStep struct {
+	// Phase 是 "start" 或 "end"。
+	Phase string `json:"phase"`
+	// Name 是工具名（已去掉 mcp__server__ 前缀）。
+	Name string `json:"name"`
+	// Args 是调用参数（可能被截断，仅供展示）。
+	Args string `json:"args,omitempty"`
+	// OK 仅在 phase=="end" 时有意义。
+	OK bool `json:"ok,omitempty"`
+	// Summary 是结果摘要（截断后，仅供展示）。
+	Summary string `json:"summary,omitempty"`
+	// DurationMs 仅在 phase=="end" 时有意义。
+	DurationMs int64 `json:"durationMs,omitempty"`
 }
 
 // AgentBinding 记录会话绑定的外部 agent 上下文。

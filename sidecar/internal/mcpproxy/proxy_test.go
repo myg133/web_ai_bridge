@@ -2,7 +2,10 @@ package mcpproxy
 
 import (
 	"bufio"
+	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -309,4 +312,65 @@ func TestLargeLineIsNotTruncated(t *testing.T) {
 	if len(tools) != 1 {
 		t.Fatalf("large tool list lost: %v", resp)
 	}
+}
+
+// TestListenNotificationsForwardsSSE 断言：上游推送的通知被转发到 stdout。
+//
+// 这是「切信任度后 agent 能拿到新工具」的关键链路 ——
+// 不转发的话，agent 一直用旧的 tools/list 结果。
+func TestListenNotificationsForwardsSSE(t *testing.T) {
+	var wg sync.WaitGroup
+	wg.Add(1)
+
+	// 上游：GET 时返回一条 SSE 通知后保持连接
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		fl := w.(http.Flusher)
+		fmt.Fprintf(w, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n")
+		fl.Flush()
+		wg.Done()
+		<-r.Context().Done()
+	}))
+	defer ts.Close()
+
+	var buf safeBuffer
+	p := New(Config{UpstreamURL: ts.URL, Stdout: &buf})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	go p.ListenNotifications(ctx)
+	wg.Wait()
+	// 给转发一点时间
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(buf.String(), "list_changed") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("notification not forwarded; got %q", buf.String())
+}
+
+// safeBuffer 是并发安全的 buffer。
+type safeBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *safeBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *safeBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }

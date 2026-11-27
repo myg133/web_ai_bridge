@@ -242,6 +242,11 @@ func (h *Hub) LabelOfPage(pageID string) string {
 }
 
 // Send 实现 core.Transport。
+// Send 把工具调用下发到目标页面。
+//
+// 路由必须**按 pageId 精确投递**，不能按 sessionId 广播：
+// 同一会话可能开着多个页面（多个标签页），广播会让所有页面
+// 同时执行同一个操作（例如两处都点了「提交订单」），造成不可预期的副作用。
 func (h *Hub) Send(pageID string, req core.InvokeRequest) error {
 	h.mu.RLock()
 	clientID := ""
@@ -253,6 +258,7 @@ func (h *Hub) Send(pageID string, req core.InvokeRequest) error {
 	if !ok {
 		return fmt.Errorf("page %s has no live connection", pageID)
 	}
+
 	out := Outbound{
 		Type:        MsgToolInvoke,
 		InvokeID:    req.InvokeID,
@@ -313,9 +319,32 @@ func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []stri
 	defer h.mu.Unlock()
 	_, _, siteID, _ := c.meta()
 	sess := h.resolveSessionLocked(siteID, userID, cSessionID(c))
-	seq := h.pageSeq[""] + 1
-	h.pageSeq[""] = seq
-	pageID := fmt.Sprintf("p%d", seq)
+
+	// pageId 按 clientId 复用：同一个标签页（clientId 由 sessionStorage 稳定）
+	// 重连时应拿回原来的 pageId。
+	//
+	// 为什么必须稳定：agent 可能持有旧 pageId 的工具绑定；换新 id 会让
+	// 旧绑定失效，且页面积累（p1/p2/p3…）导致 list_pages 越来越乱。
+	pageID := ""
+	for pid, existing := range h.pages {
+		if existing.ClientID == c.clientID {
+			pageID = pid
+			// 若会话变了（用户在别的标签页新建了对话），把页面迁过去
+			if existing.SessionID != sess.ID {
+				if old, ok := h.sessions[existing.SessionID]; ok {
+					old.PageIDs = removeString(old.PageIDs, pid)
+				}
+			}
+			break
+		}
+	}
+	if pageID == "" {
+		seq := h.pageSeq[""] + 1
+		h.pageSeq[""] = seq
+		pageID = fmt.Sprintf("p%d", seq)
+	}
+
+	prev, existed := h.pages[pageID]
 	pc := &core.PageConnection{
 		ID:           pageID,
 		ClientID:     c.clientID,
@@ -324,11 +353,22 @@ func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []stri
 		UserID:       userID,
 		Page:         page,
 		ConnectedAt:  time.Now(),
+		Connected:    true,
 		Capabilities: caps,
 		Bindings:     map[string]*core.Binding{},
 	}
 	h.pages[pageID] = pc
-	sess.PageIDs = append(sess.PageIDs, pageID)
+
+	if existed {
+		// 复用：不重复加入 PageIDs
+		h.log.Info("[PAGE] reused pageId", "page", pageID, "client", shortID(c.clientID),
+			"session", shortID(sess.ID))
+		_ = prev
+	} else {
+		sess.PageIDs = append(sess.PageIDs, pageID)
+		h.log.Info("[PAGE] new page", "page", pageID, "client", shortID(c.clientID),
+			"session", shortID(sess.ID), "total", len(sess.PageIDs))
+	}
 	sess.ActivePage = pageID
 	c.bind(sess.ID, pageID, siteID, userID)
 	h.metrics.PagesConnected.Add(1)
@@ -349,17 +389,20 @@ func (h *Hub) detachPage(c *conn) {
 	}
 	sessionID, pageID, _, _ := c.meta()
 	delete(h.conns, c.clientID)
+
+	// 页面记录**保留**，只标记为离线。
+	//
+	// 为什么不像以前那样删除：页面是会话的一部分，断线只是暂时离线。
+	// 保留 pageId 让同一标签页重连后拿回同一个 id（agent 持有的工具绑定
+	// 继续有效），也让 list_pages 不会因为刷新而不断累积新页面。
 	if pageID != "" {
-		delete(h.pages, pageID)
-		if s, ok := h.sessions[sessionID]; ok {
-			s.PageIDs = removeString(s.PageIDs, pageID)
-			if s.ActivePage == pageID {
-				s.ActivePage = ""
-				if len(s.PageIDs) > 0 {
-					s.ActivePage = s.PageIDs[len(s.PageIDs)-1]
-				}
-			}
+		if pc, ok := h.pages[pageID]; ok {
+			pc.Connected = false
+			h.log.Info("[PAGE] offline", "page", pageID, "client", shortID(c.clientID))
 		}
+		// 只摘除该页面的工具绑定（离线期间工具不可执行）
+		h.reg.RemovePage(pageID)
+		h.snapshots.remove(pageID)
 	}
 	// 该用户已无任何页面时，清掉 active 映射，避免陈旧指针长期驻留。
 	// 会话本身保留（历史可被恢复），但不再被「活动会话」引用。
@@ -797,4 +840,59 @@ func (h *Hub) appendTurn(sessionID, userText, assistantText string, completed bo
 	if assistantText != "" {
 		sess.AppendHistory("assistant", assistantText)
 	}
+}
+
+// visibleToolNames 返回当前会话在信任度过滤后可见的工具名（用于诊断日志）。
+func (h *Hub) visibleToolNames(sessionID string) []string {
+	sess, ok := h.Session(sessionID)
+	if !ok {
+		return nil
+	}
+	exposed := h.catalog.Expose(sess)
+	out := make([]string, 0, len(exposed))
+	for _, et := range exposed {
+		out = append(out, et.ToolName)
+	}
+	return out
+}
+
+// shortID 截断会话 id 便于日志阅读。
+func shortID(id string) string {
+	if len(id) <= 8 {
+		return id
+	}
+	return id[:8]
+}
+
+// BroadcastToSession 把一条下行消息发给会话内的所有连接。
+//
+// 用于 chat.delta / chat.done / trust.changed / tool.revoke 等**会话级**事件：
+// 用户在任一标签页操作，其他标签页也应看到同步结果。
+//
+// 返回成功投递的连接数。
+func (h *Hub) BroadcastToSession(sessionID string, out Outbound) int {
+	if sessionID == "" {
+		return 0
+	}
+	raw, err := EncodeOutbound(out)
+	if err != nil {
+		return 0
+	}
+
+	h.mu.RLock()
+	var targets []*conn
+	for _, c := range h.conns {
+		if sid, _, _, _ := c.meta(); sid == sessionID {
+			targets = append(targets, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	delivered := 0
+	for _, c := range targets {
+		if err := c.enqueue(raw); err == nil {
+			delivered++
+		}
+	}
+	return delivered
 }
