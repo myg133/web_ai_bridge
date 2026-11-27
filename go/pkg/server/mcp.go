@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
 )
@@ -202,12 +203,49 @@ func (h *MCPHandler) dispatch(ctx context.Context, sessionID string, req *rpcReq
 		if params.Name == listPagesToolName {
 			return toMCPResult(core.OKResult(listPagesResult(h.hub, sessionID))), nil
 		}
+
+		started := time.Now()
 		res := h.hub.Executor().Invoke(ctx, sessionID, params.Name, params.Arguments, core.InvokeOptions{})
+		h.recordToolCall(sessionID, params.Name, len(params.Arguments), res, time.Since(started))
 		return toMCPResult(res), nil
 
 	default:
 		return nil, &rpcError{Code: rpcMethodNotFound, Message: "method not found: " + req.Method}
 	}
+}
+
+// recordToolCall 更新指标并输出审计日志（不含凭证与参数值）。
+func (h *MCPHandler) recordToolCall(sessionID, toolName string, argsBytes int, res core.ToolResult, d time.Duration) {
+	m := h.hub.Metrics()
+	m.ToolCalls.Add(1)
+	errCode := ""
+	if !res.OK {
+		m.ToolErrors.Add(1)
+		if res.Error != nil {
+			errCode = res.Error.Code
+			if res.Error.Code == core.ErrTimeout {
+				m.ToolTimeouts.Add(1)
+			}
+		}
+	}
+
+	var siteID, userID, pageID string
+	if sess, ok := h.hub.Session(sessionID); ok {
+		siteID, userID = sess.SiteID, sess.UserID
+	}
+
+	h.hub.audit().ToolInvoked(ToolAuditEvent{
+		Time:      time.Now(),
+		SessionID: sessionID,
+		SiteID:    siteID,
+		UserID:    userID,
+		PageID:    pageID,
+		ToolName:  toolName,
+		OK:        res.OK,
+		ErrorCode: errCode,
+		Duration:  d,
+		ArgsBytes: argsBytes,
+	})
 }
 
 func (h *MCPHandler) serveStream(w http.ResponseWriter, r *http.Request, sessionID string) {
