@@ -46,11 +46,17 @@ Python 参考实现（`McpClient` + `ChatHandler`，零三方依赖）、
 
 ### 已知取舍
 
-- **流式 delta 在高负载下会丢弃**：`chat.delta` 走有损队列（拥塞时丢弃），
-  以保证 `chat.done` / `chat.error` 一定送达。丢弃量可通过 `conn.Dropped()` 观测。
-  会话历史始终完整（从 handler 累积，而非从已投递的 delta），因此重放历史不会缺内容。
+上线前请先看 **[生产部署检查清单](docs/guides/production-checklist.md)**。摘要：
+
+- **`AllowedOrigins` 生产必须配置**：为空时接受任意 Origin（仅适合本地开发）。
+- **`userId` 必须传且与 `token` 分开**：否则全部用户落到 `anonymous` 共享会话。
+- **`ReapSessions()` 需宿主定期调用**：不回收会让会话表无限增长。
+  `go run ./examples/production` 给出了完整装配（含定时回收器）。
 - **会话历史仅存内存**：进程重启后丢失。宿主可自行持久化。
-- **`ReapSessions()` 需宿主定期调用**：回收无页面、无历史的空会话。
+- **流式 delta 在高负载下会丢弃**：`chat.delta` 走有损队列（拥塞时丢弃），
+  以保证 `chat.done` / `chat.error` 一定送达。丢弃量见 `/metrics` 的 `messagesDropped`。
+  会话历史始终完整（从 handler 累积，而非从已投递的 delta），因此重放不会缺内容。
+- **框架不做 RBAC / 限流 / 内容审核**：AI 能做的 = 用户能做的，业务规则仍归业务代码。
 
 ## 三种接入形态
 
@@ -67,6 +73,9 @@ cd js/packages/embed && pnpm build   # 产出 dist/embed.js + dist/host-bridge.j
 
 cd go && go run ./examples/embed-demo
 # 打开 http://127.0.0.1:8099/host 查看宿主页面 + AI 浮层
+
+# 生产形态装配（Origin 白名单 + 审计 + 会话回收 + 优雅关闭）
+AI_BRIDGE_ALLOWED_ORIGINS=https://acme.com AI_BRIDGE_DEMO_CHAT=1   go run ./examples/production
 ```
 
 iframe（跨域）形态见 [嵌入配置指南](docs/guides/embed-credentials-cors.md)。
@@ -91,6 +100,7 @@ srv := server.NewServer(log, server.Config{
 
 ## 文档
 
+- **[生产部署检查清单](docs/guides/production-checklist.md)** ← 上线前必读
 - [形态 A 接入指南](docs/guides/guide-a-declarative.md)（声明式工具，新项目）
 - [形态 B 接入指南](docs/guides/guide-b-dom.md)（DOM 挂载，老项目）
 - [形态 C 与凭证/跨域配置](docs/guides/embed-credentials-cors.md)（外链嵌入）
