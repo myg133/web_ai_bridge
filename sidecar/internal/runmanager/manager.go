@@ -1,0 +1,207 @@
+// Package runmanager 管理 agent 进程的生命周期：并发上限、超时、取消、回收。
+package runmanager
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/aibridge/ai-bridge/go/pkg/core"
+	"github.com/aibridge/ai-bridge/sidecar/internal/engine"
+)
+
+// Limits 是并发与时长的约束。
+type Limits struct {
+	MaxConcurrentTotal     int
+	MaxConcurrentPerEngine int
+	TurnTimeout            time.Duration
+	KillGrace              time.Duration
+	MaxOutputLines         int
+	MaxLineBytes           int
+}
+
+// Manager 持有所有进行中的 run，并施加并发上限。
+type Manager struct {
+	log    *slog.Logger
+	limits Limits
+
+	mu       sync.Mutex
+	runs     map[string]*Run
+	byEngine map[string]int
+	total    int
+
+	seq atomic.Uint64
+}
+
+// New 创建 Manager，并为 Limits 填充默认值。
+func New(log *slog.Logger, limits Limits) *Manager {
+	if limits.MaxConcurrentTotal <= 0 {
+		limits.MaxConcurrentTotal = 20
+	}
+	if limits.MaxConcurrentPerEngine <= 0 {
+		limits.MaxConcurrentPerEngine = 10
+	}
+	if limits.TurnTimeout <= 0 {
+		limits.TurnTimeout = 5 * time.Minute
+	}
+	if limits.KillGrace <= 0 {
+		limits.KillGrace = 2 * time.Second
+	}
+	if limits.MaxOutputLines <= 0 {
+		limits.MaxOutputLines = 10000
+	}
+	if limits.MaxLineBytes <= 0 {
+		limits.MaxLineBytes = 1 << 20
+	}
+	return &Manager{
+		log:      log,
+		limits:   limits,
+		runs:     map[string]*Run{},
+		byEngine: map[string]int{},
+	}
+}
+
+// StartRequest 是一次 run 的输入。
+type StartRequest struct {
+	SessionID    string
+	UserID       string
+	EngineName   string
+	Prompt       string
+	WorkDir      string
+	Env          map[string]string
+	AgentSession string
+	Registry     *engine.Registry
+}
+
+// Start 拉起一个 run 并返回其事件流。
+//
+// 返回 error 表示**无法启动**（并发超限、engine 不存在等）；
+// 启动后的失败以事件形式出现在流里。事件流在 run 结束时关闭。
+func (m *Manager) Start(ctx context.Context, req StartRequest) (<-chan core.ChatEvent, *Run, error) {
+	if req.Registry == nil {
+		return nil, nil, fmt.Errorf("registry is required")
+	}
+	eng, ok := req.Registry.Get(req.EngineName)
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown engine %q", req.EngineName)
+	}
+
+	if err := m.acquire(req.EngineName); err != nil {
+		return nil, nil, err
+	}
+
+	argv, env, err := eng.Build(engine.TurnInput{
+		Prompt:  req.Prompt,
+		WorkDir: req.WorkDir,
+		Env:     req.Env,
+	}, req.AgentSession)
+	if err != nil {
+		m.release(req.EngineName)
+		return nil, nil, fmt.Errorf("build argv: %w", err)
+	}
+
+	run := &Run{
+		ID:         fmt.Sprintf("run-%d", m.seq.Add(1)),
+		SessionID:  req.SessionID,
+		EngineName: req.EngineName,
+		UserID:     req.UserID,
+		StartedAt:  time.Now(),
+		parser:     eng.Parser(),
+		state:      StateSpawning,
+	}
+
+	m.mu.Lock()
+	m.runs[run.ID] = run
+	m.mu.Unlock()
+
+	out := make(chan core.ChatEvent, 64)
+	go func() {
+		defer m.finish(run)
+		run.execute(ctx, runConfig{
+			argv:       argv,
+			env:        env,
+			workDir:    req.WorkDir,
+			parser:     run.parser,
+			timeout:    m.limits.TurnTimeout,
+			killGrace:  m.limits.KillGrace,
+			maxLines:   m.limits.MaxOutputLines,
+			maxLineLen: m.limits.MaxLineBytes,
+		}, out)
+	}()
+
+	return out, run, nil
+}
+
+func (m *Manager) acquire(engineName string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.total >= m.limits.MaxConcurrentTotal {
+		return fmt.Errorf("too many concurrent runs (%d/%d)", m.total, m.limits.MaxConcurrentTotal)
+	}
+	if m.byEngine[engineName] >= m.limits.MaxConcurrentPerEngine {
+		return fmt.Errorf("too many concurrent runs for engine %q (%d/%d)",
+			engineName, m.byEngine[engineName], m.limits.MaxConcurrentPerEngine)
+	}
+	m.total++
+	m.byEngine[engineName]++
+	return nil
+}
+
+func (m *Manager) release(engineName string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.total > 0 {
+		m.total--
+	}
+	if m.byEngine[engineName] > 0 {
+		m.byEngine[engineName]--
+	}
+}
+
+func (m *Manager) finish(run *Run) {
+	m.mu.Lock()
+	delete(m.runs, run.ID)
+	m.mu.Unlock()
+	m.release(run.EngineName)
+}
+
+// RunSnapshot 是一个 run 的只读快照。
+type RunSnapshot struct {
+	RunID     string
+	SessionID string
+	Engine    string
+	UserID    string
+	StartedAt time.Time
+	PID       int
+	State     string
+}
+
+// Runs 返回当前所有 run 的快照（管理面用）。
+func (m *Manager) Runs() []RunSnapshot {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]RunSnapshot, 0, len(m.runs))
+	for _, r := range m.runs {
+		out = append(out, RunSnapshot{
+			RunID:     r.ID,
+			SessionID: r.SessionID,
+			Engine:    r.EngineName,
+			UserID:    r.UserID,
+			StartedAt: r.StartedAt,
+			PID:       r.PID(),
+			State:     string(r.State()),
+		})
+	}
+	return out
+}
+
+// ActiveCount 返回当前 run 数。
+func (m *Manager) ActiveCount() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.total
+}
