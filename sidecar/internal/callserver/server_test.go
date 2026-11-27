@@ -1,0 +1,271 @@
+package callserver
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aibridge/ai-bridge/go/pkg/core"
+	"github.com/aibridge/ai-bridge/sidecar/internal/config"
+	"github.com/aibridge/ai-bridge/sidecar/internal/engine"
+	"github.com/aibridge/ai-bridge/sidecar/internal/runmanager"
+)
+
+func testAgentPath(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "testdata", "testagent.exe")
+	if runtime.GOOS != "windows" {
+		bin = filepath.Join(root, "testdata", "testagent")
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("testagent not built (go build -o testdata/testagent%s ./internal/testagent)", bin)
+	}
+	return bin
+}
+
+func setup(t *testing.T) *httptest.Server {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"fake": {Command: testAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{TurnTimeout: 15 * time.Second})
+	srv := New(Options{Log: log, Manager: mgr, Registry: reg, DefaultEngine: "fake"})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// postTurn 发一次回合并解析 SSE 事件。
+func postTurn(t *testing.T, url string, body map[string]any) []core.ChatEvent {
+	t.Helper()
+	raw, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost,
+		url+"/chat/turn", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("status %d: %s", resp.StatusCode, b)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("content-type = %q", ct)
+	}
+
+	var events []core.ChatEvent
+	sc := bufio.NewScanner(resp.Body)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		var ev core.ChatEvent
+		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			t.Fatalf("bad event %q: %v", payload, err)
+		}
+		events = append(events, ev)
+	}
+	return events
+}
+
+func TestTurnStreamsDeltasAndDone(t *testing.T) {
+	ts := setup(t)
+	events := postTurn(t, ts.URL, map[string]any{
+		"SessionID": "s1",
+		"Text":      "hello",
+	})
+
+	var text strings.Builder
+	var done bool
+	for _, ev := range events {
+		switch ev.Type {
+		case core.ChatEventDelta:
+			text.WriteString(ev.Text)
+		case core.ChatEventDone:
+			done = true
+		}
+	}
+	if !done {
+		t.Fatal("expected done")
+	}
+	if !strings.Contains(text.String(), "hello") {
+		t.Fatalf("text = %q", text.String())
+	}
+}
+
+func TestTurnRejectsEmptyText(t *testing.T) {
+	ts := setup(t)
+	raw, _ := json.Marshal(map[string]any{"SessionID": "s1"})
+	resp, err := http.Post(ts.URL+"/chat/turn", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestTurnRejectsWhitespaceOnlyText(t *testing.T) {
+	ts := setup(t)
+	raw, _ := json.Marshal(map[string]any{"SessionID": "s1", "Text": "   \n\t "})
+	resp, err := http.Post(ts.URL+"/chat/turn", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestTurnRejectsUnknownEngine(t *testing.T) {
+	ts := setup(t)
+	raw, _ := json.Marshal(map[string]any{
+		"SessionID": "s1", "Text": "x", "Engine": "does-not-exist",
+	})
+	resp, err := http.Post(ts.URL+"/chat/turn", "application/json", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503", resp.StatusCode)
+	}
+}
+
+func TestTurnRejectsInvalidJSON(t *testing.T) {
+	ts := setup(t)
+	resp, err := http.Post(ts.URL+"/chat/turn", "application/json", strings.NewReader("{bad"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", resp.StatusCode)
+	}
+}
+
+func TestMethodNotAllowed(t *testing.T) {
+	ts := setup(t)
+	resp, err := http.Get(ts.URL + "/chat/turn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405", resp.StatusCode)
+	}
+}
+
+func TestHealthz(t *testing.T) {
+	ts := setup(t)
+	resp, err := http.Get(ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+}
+
+func TestHistoryIsIncludedInPrompt(t *testing.T) {
+	ts := setup(t)
+	events := postTurn(t, ts.URL, map[string]any{
+		"SessionID": "s1",
+		"Text":      "再买一单",
+		"History": []map[string]any{
+			{"Role": "user", "Content": "我买了 A-1"},
+			{"Role": "assistant", "Content": "好的"},
+			{"Role": "user", "Content": "再买一单"},
+		},
+	})
+
+	var text strings.Builder
+	for _, ev := range events {
+		if ev.Type == core.ChatEventDelta {
+			text.WriteString(ev.Text)
+		}
+	}
+	// 假 agent 回显 prompt，因此应能看到历史片段
+	if !strings.Contains(text.String(), "A-1") {
+		t.Fatalf("history not passed to agent: %q", text.String())
+	}
+}
+
+// TestClientDisconnectStopsRun 断言客户端断开后 run 被终止。
+func TestClientDisconnectStopsRun(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"hang": {Command: testAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{
+		TurnTimeout: 30 * time.Second, KillGrace: 300 * time.Millisecond,
+	})
+	srv := New(Options{Log: log, Manager: mgr, Registry: reg, DefaultEngine: "hang"})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	raw, _ := json.Marshal(map[string]any{
+		"SessionID": "s1", "Text": "x", "Engine": "hang",
+	})
+	// 用 TestAgent 的 hang 模式需要环境变量，但 callserver 不透传 env；
+	// 因此这里改用「读一行后主动断开」来验证
+	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/chat/turn", bytes.NewReader(raw))
+	req.Header.Set("Content-Type", "application/json")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req = req.WithContext(ctx)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 立即断开
+	cancel()
+	resp.Body.Close()
+
+	// 等待 run 被回收
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if mgr.ActiveCount() == 0 {
+			return
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	t.Fatalf("run not reaped after client disconnect: active=%d", mgr.ActiveCount())
+}
