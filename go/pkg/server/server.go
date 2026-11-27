@@ -2,6 +2,7 @@
 package server
 
 import (
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
@@ -27,6 +28,10 @@ type Config struct {
 	// 连上来并以自报的 Site / UserID 加入会话，构成跨租户风险。
 	// 支持 coder/websocket 的模式语法（如 "acme.com"、"*.acme.com"）。
 	AllowedOrigins []string
+
+	// Auditor 是审计日志输出。为 nil 时不记录（仅保留指标）。
+	// 默认实现见 NewSlogAuditor。
+	Auditor Auditor
 
 	// Assets 是 embed 形态（M4）的前端构建产物。
 	// 为空时不提供 /embed.js，接入方会收到 404 而不是空响应。
@@ -62,6 +67,9 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 		relay.SetHandler(NewRemoteChatHandler(cfg.RemoteChatURL))
 	}
 	hub.SetChatRelay(relay)
+	if cfg.Auditor != nil {
+		hub.SetAuditor(cfg.Auditor)
+	}
 
 	mux := http.NewServeMux()
 	mux.Handle("/ws", NewWSHandlerWithOrigins(log, hub, cfg.AllowedOrigins))
@@ -80,6 +88,14 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 		mux:      mux,
 	}
 	srv.serveAssets(mux)
+
+	// 指标端点：JSON 格式，宿主可抓取或转 Prometheus。
+	// 不包含任何凭证或 PII。
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(srv.hub.Metrics().Snapshot())
+	})
+
 	return srv
 }
 

@@ -90,8 +90,10 @@ func (r *ChatRelay) Run(ctx context.Context, sessionID, text string, attachments
 		return nil, err
 	}
 
+	r.hub.metrics.TurnsStarted.Add(1)
+	started := time.Now()
 	out := make(chan core.ChatEvent, 256)
-	go r.pump(ctx, sess, text, inner, out)
+	go r.pump(ctx, sess, text, started, inner, out)
 	return out, nil
 }
 
@@ -102,7 +104,7 @@ func (r *ChatRelay) Run(ctx context.Context, sessionID, text string, attachments
 //   - 只有正常完成的回合（completed == true）才写入会话历史，
 //     半截回复写进历史会污染后续上下文；
 //   - 取消时终态事件带 StopCancelled，且必须投递成功 —— 否则前端会一直转圈。
-func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, userText string, inner <-chan core.ChatEvent, out chan<- core.ChatEvent) {
+func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, userText string, started time.Time, inner <-chan core.ChatEvent, out chan<- core.ChatEvent) {
 	defer close(out)
 
 	var assistantText []byte
@@ -130,6 +132,26 @@ func (r *ChatRelay) pump(ctx context.Context, sess *core.ConversationSession, us
 			sendTerminal(core.ChatEvent{Type: core.ChatEventDone, StopReason: reason})
 		}
 		r.hub.appendTurn(sess.ID, userText, string(assistantText), completed, stopReason)
+
+		// 指标 + 审计（不含内容，只含字节数）
+		m := r.hub.metrics
+		if completed {
+			m.TurnsDone.Add(1)
+		} else if stopReason == core.StopCancelled {
+			m.TurnsCancel.Add(1)
+		}
+		if stopReason == core.StopError {
+			m.TurnErrors.Add(1)
+		}
+		r.hub.audit().TurnFinished(TurnAuditEvent{
+			Time:       time.Now(),
+			SessionID:  sess.ID,
+			SiteID:     sess.SiteID,
+			UserID:     sess.UserID,
+			StopReason: stopReason,
+			ReplyBytes: len(assistantText),
+			Duration:   time.Since(started),
+		})
 	}()
 
 	for {

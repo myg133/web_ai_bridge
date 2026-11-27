@@ -16,9 +16,11 @@ go/            Go 服务端与 Agent SDK
   pkg/agent/   Agent 侧 MCP 客户端
   examples/    可运行示例
 js/            浏览器 SDK（TypeScript）
-  packages/core/
+  packages/core/   协议类型 + WS 客户端 + ToolHost + ChatClient
   packages/dom/    DOM 扫描与原子原语（形态 B）
   packages/embed/  embed.js / host-bridge.js（形态 C，esbuild 构建）
+  packages/react/  <AiTool> / <AiBridgeProvider> / <AiChatPanel>（形态 A）
+python/        Python 参考实现（McpClient + ChatHandler，零三方依赖）
 protocol/      跨语言契约（JSON Schema + WS 消息表）
 docs/          设计文档与实现计划
 ```
@@ -33,9 +35,14 @@ docs/          设计文档与实现计划
 **M3 已完成**：ChatRelay（同进程 / 跨进程 HTTP+SSE）、框架持有会话历史、
 回合取消、多页面跟随（`conversation.new` 广播切换）、`ChatClient` 流式接收。
 
-尚未实现：
-- **M4** 外链嵌入（`embed.js` / iframe / host-bridge）
-- **M5** React 声明式组件、接入文档、跨语言参考实现
+**M4 已完成**：`embed.js`（script 注入 + Shadow DOM 浮层）、`host-bridge.js`
+（iframe 跨域桥，origin 白名单强制）、`/widget` iframe 页面、服务端静态资源端点。
+
+**M5 已完成**：React 声明式组件（`<AiTool>` / `<AiBridgeProvider>` / `<AiChatPanel>`）、
+Python 参考实现（`McpClient` + `ChatHandler`，零三方依赖）、
+形态 A/B 接入指南、可观测性（审计日志 + `/metrics` 指标端点）。
+
+**五个里程碑全部完成。**
 
 ### 已知取舍
 
@@ -63,6 +70,32 @@ cd go && go run ./examples/embed-demo
 ```
 
 iframe（跨域）形态见 [嵌入配置指南](docs/guides/embed-credentials-cors.md)。
+
+## 可观测性
+
+```bash
+curl http://localhost:8080/metrics
+```
+
+返回工具调用数、错误数、超时数、回合数、快照接受/丢弃数等。
+审计日志默认关闭；开启方式：
+
+```go
+srv := server.NewServer(log, server.Config{
+    Auditor: server.NewSlogAuditor(log),
+})
+```
+
+**审计日志绝不含凭证**：只记 userId / 工具名 / 参数字节数 / 耗时，
+不记 token、不记参数内容（可能含 PII）。
+
+## 文档
+
+- [形态 A 接入指南](docs/guides/guide-a-declarative.md)（声明式工具，新项目）
+- [形态 B 接入指南](docs/guides/guide-b-dom.md)（DOM 挂载，老项目）
+- [形态 C 与凭证/跨域配置](docs/guides/embed-credentials-cors.md)（外链嵌入）
+- [设计文档](docs/superpowers/specs/2026-11-26-ai-bridge-design.md)
+- [M1 实现计划](docs/superpowers/plans/2026-11-26-ai-bridge-m1-core.md)
 
 ## 快速运行
 
@@ -121,8 +154,4 @@ cd go && go build ./cmd/ai-bridge && AI_BRIDGE_ADDR=:8080 ./ai-bridge
 | `GET /mcp/{sessionId}` | MCP SSE 通知通道（`tools/list_changed`） |
 | `GET /healthz` | 健康检查 |
 
-## 文档
-
-- [设计文档](docs/superpowers/specs/2026-11-26-ai-bridge-design.md)
-- [M1 实现计划](docs/superpowers/plans/2026-11-26-ai-bridge-m1-core.md)
 - [协议契约](protocol/)

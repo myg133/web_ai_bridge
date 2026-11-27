@@ -38,6 +38,10 @@ type Hub struct {
 	// M3: 对话中继与进行中的回合
 	relay *ChatRelay
 	turns *chatState
+
+	// 可观测性
+	metrics *Metrics
+	auditor Auditor
 }
 
 // ToolSetNotifier 在工具表变化时通知 MCP 连接推送 list_changed。
@@ -100,6 +104,8 @@ func NewHubWithTimeout(log *slog.Logger, reg *core.Registry, notifier ToolSetNot
 		notifier:  notifier,
 		snapshots: newSnapshotStore(),
 		turns:     newChatState(),
+		metrics:   &Metrics{},
+		auditor:   noopAuditor{},
 	}
 	h.catalog = core.NewCatalog(reg, h)
 	h.exec = core.NewExecutor(h.catalog, h, h, toolTimeout)
@@ -256,6 +262,7 @@ func (h *Hub) attachPage(c *conn, page core.PageInfo, userID string, caps []stri
 	sess.PageIDs = append(sess.PageIDs, pageID)
 	sess.ActivePage = pageID
 	c.bind(sess.ID, pageID, siteID, userID)
+	h.metrics.PagesConnected.Add(1)
 	return pc
 }
 
@@ -298,6 +305,7 @@ func (h *Hub) detachPage(c *conn) {
 	if pageID != "" {
 		h.reg.RemovePage(pageID)
 		h.snapshots.remove(pageID)
+		h.metrics.PagesDisconnected.Add(1)
 		h.notify(sessionID)
 	}
 }
@@ -596,6 +604,25 @@ func credentialsToWire(c *core.Credentials) *CredentialsWire {
 }
 
 // --- M2: 快照 ---
+
+// Metrics 返回运行期指标。
+func (h *Hub) Metrics() *Metrics { return h.metrics }
+
+// SetAuditor 注入审计器。
+func (h *Hub) SetAuditor(a Auditor) {
+	if a == nil {
+		a = noopAuditor{}
+	}
+	h.mu.Lock()
+	h.auditor = a
+	h.mu.Unlock()
+}
+
+func (h *Hub) audit() Auditor {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.auditor
+}
 
 // Snapshot 返回某页面的最新快照。
 func (h *Hub) Snapshot(pageID string) (*SnapshotWire, bool) {
