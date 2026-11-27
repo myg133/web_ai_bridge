@@ -1,0 +1,191 @@
+// Package admin 实现 sidecar 的管理面（gRPC）。
+//
+// 只做运维：查看 engine/run、杀掉卡住的 run、运行时调限制。
+// 对话（调用面）仍走 HTTP+SSE，不在此服务内。
+package admin
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	pb "github.com/aibridge/ai-bridge/sidecar/gen/agentmanagerv1"
+	"github.com/aibridge/ai-bridge/sidecar/internal/engine"
+	"github.com/aibridge/ai-bridge/sidecar/internal/runmanager"
+)
+
+// Server 实现 AgentManager 服务。
+type Server struct {
+	pb.UnimplementedAgentManagerServer
+
+	log      *slog.Logger
+	manager  *runmanager.Manager
+	registry *engine.Registry
+	version  string
+	started  time.Time
+
+	totalRuns atomic.Int64
+}
+
+// Options 是构造 Server 的参数。
+type Options struct {
+	Log      *slog.Logger
+	Manager  *runmanager.Manager
+	Registry *engine.Registry
+	Version  string
+}
+
+// New 创建管理面服务。
+func New(opts Options) *Server {
+	return &Server{
+		log:      opts.Log,
+		manager:  opts.Manager,
+		registry: opts.Registry,
+		version:  opts.Version,
+		started:  time.Now(),
+	}
+}
+
+// ListEngines 列出 engine 及其负载。
+func (s *Server) ListEngines(ctx context.Context, _ *pb.ListEnginesRequest) (*pb.ListEnginesResponse, error) {
+	limits := s.manager.CurrentLimits()
+	runs := s.manager.Runs()
+
+	// 按 engine 统计活跃 run 数
+	active := map[string]int32{}
+	for _, r := range runs {
+		active[r.Engine]++
+	}
+
+	infos := make([]*pb.EngineInfo, 0)
+	for _, name := range s.registry.Names() {
+		eng, ok := s.registry.Get(name)
+		if !ok {
+			continue
+		}
+		info := &pb.EngineInfo{
+			Name:          name,
+			ActiveRuns:    active[name],
+			MaxConcurrent: int32(limits.MaxConcurrentPerEngine),
+			CanResume:     eng.CanResume(),
+		}
+		// 探测可用性（不阻塞太久）
+		available, version := probeEngine(ctx, name)
+		info.Available = available
+		info.Version = version
+		infos = append(infos, info)
+	}
+	return &pb.ListEnginesResponse{Engines: infos}, nil
+}
+
+// probeEngine 检查 engine 可执行文件是否可用。
+//
+// 这里不向 Engine 接口加方法 —— 探测方式依赖具体命令，
+// 属于「尽力而为」的诊断信息，不值得为它污染接口。
+func probeEngine(ctx context.Context, name string) (bool, string) {
+	// 常见 agent 的版本探测参数
+	versionArgs := map[string][]string{
+		"pi":    {"--version"},
+		"codex": {"--version"},
+	}
+	args, ok := versionArgs[name]
+	if !ok {
+		// 未知 engine：只检查命令是否在 PATH 中
+		_, err := exec.LookPath(name)
+		return err == nil, ""
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(cctx, name, args...)
+	out, err := cmd.Output()
+	if err != nil {
+		return false, ""
+	}
+	return true, strings.TrimSpace(string(out))
+}
+
+// Health 返回存活与总体负载。
+func (s *Server) Health(_ context.Context, _ *pb.HealthRequest) (*pb.HealthResponse, error) {
+	limits := s.manager.CurrentLimits()
+	return &pb.HealthResponse{
+		Healthy:            true,
+		Version:            s.version,
+		ActiveRuns:         int32(s.manager.ActiveCount()),
+		TotalRuns:          s.totalRuns.Load(),
+		UptimeSeconds:      int64(time.Since(s.started).Seconds()),
+		MaxConcurrentTotal: int32(limits.MaxConcurrentTotal),
+	}, nil
+}
+
+// ListRuns 列出进行中的 run。
+func (s *Server) ListRuns(_ context.Context, req *pb.ListRunsRequest) (*pb.ListRunsResponse, error) {
+	snaps := s.manager.RunsForSession(req.GetSessionId())
+	out := make([]*pb.RunInfo, 0, len(snaps))
+	for _, sn := range snaps {
+		out = append(out, &pb.RunInfo{
+			RunId:     sn.RunID,
+			SessionId: sn.SessionID,
+			Engine:    sn.Engine,
+			UserId:    sn.UserID,
+			StartedAt: timestamppb.New(sn.StartedAt),
+			Pid:       int32(sn.PID),
+			State:     sn.State,
+		})
+	}
+	return &pb.ListRunsResponse{Runs: out}, nil
+}
+
+// KillRun 强制终止一个 run。
+func (s *Server) KillRun(_ context.Context, req *pb.KillRunRequest) (*pb.KillRunResponse, error) {
+	id := req.GetRunId()
+	if id == "" {
+		return nil, status.Error(codes.InvalidArgument, "run_id is required")
+	}
+	killed, msg := s.manager.KillRun(id)
+	if killed {
+		s.log.Warn("run killed via admin API", "run", id)
+	}
+	return &pb.KillRunResponse{Killed: killed, Message: msg}, nil
+}
+
+// UpdateConfig 运行时调整限制。
+func (s *Server) UpdateConfig(_ context.Context, req *pb.UpdateConfigRequest) (*pb.UpdateConfigResponse, error) {
+	patch := runmanager.LimitsPatch{
+		MaxConcurrentTotal:     intPtr(req.MaxConcurrentTotal),
+		MaxConcurrentPerEngine: intPtr(req.MaxConcurrentPerEngine),
+		TurnTimeoutSec:         intPtr(req.TurnTimeoutSeconds),
+	}
+	limits := s.manager.UpdateLimits(patch)
+	s.log.Info("limits updated via admin API",
+		"maxConcurrentTotal", limits.MaxConcurrentTotal,
+		"maxConcurrentPerEngine", limits.MaxConcurrentPerEngine,
+		"turnTimeout", limits.TurnTimeout)
+	return &pb.UpdateConfigResponse{
+		Applied:                true,
+		MaxConcurrentTotal:     int32(limits.MaxConcurrentTotal),
+		MaxConcurrentPerEngine: int32(limits.MaxConcurrentPerEngine),
+		TurnTimeoutSeconds:     int32(limits.TurnTimeout.Seconds()),
+	}, nil
+}
+
+func intPtr(v *int32) *int {
+	if v == nil {
+		return nil
+	}
+	n := int(*v)
+	return &n
+}
+
+// CountRun 在每次成功启动 run 后调用（供 Health 的 totalRuns 用）。
+func (s *Server) CountRun() { s.totalRuns.Add(1) }
+
+var _ = fmt.Sprintf

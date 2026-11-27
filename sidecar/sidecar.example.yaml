@@ -5,6 +5,7 @@
 server:
   call_addr: ":9100"          # 调用面（框架 RemoteChatURL 指向这里）
   admin_addr: "127.0.0.1:9101" # 管理面（gRPC，M6.4）
+  # 管理面鉴权令牌。为空时管理面**拒绝所有请求**（不是放行）。
   admin_token_env: SIDECAR_ADMIN_TOKEN
 
   # --- M6.3：MCP 集成（每会话 agent 配置）---
