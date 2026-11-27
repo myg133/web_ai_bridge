@@ -70,6 +70,8 @@ export type PageToolSpec = Omit<ToolSpec, 'scope'>;
 export interface InboundMessage {
   type: string;
   clientId?: string;
+  /** page.hello 的初始信任度声明，或 trust.set 的目标值。 */
+  trustLevel?: TrustLevel | string;
   sessionId?: string;
   /** 租户站点标识（服务端以 Origin 为主判据，此值作参考）。 */
   site?: string;
@@ -104,6 +106,10 @@ export interface OutboundMessage {
   pageId?: string;
   sessionId?: string;
   userId?: string;
+  /** page.ready / trust.changed 下发：本会话实际生效的信任度。 */
+  trustLevel?: TrustLevel | string;
+  /** page.ready / trust.changed 下发：站点门禁允许的最高信任度。 */
+  maxTrustLevel?: TrustLevel | string;
   invokeId?: string;
   name?: string;
   args?: unknown;
@@ -128,6 +134,8 @@ export const MessageType = {
   ChatCancel: 'chat.cancel',
   Ping: 'ping',
   PageReady: 'page.ready',
+  TrustChanged: 'trust.changed',
+  TrustSet: 'trust.set',
   ToolInvoke: 'tool.invoke',
   ToolRevoke: 'tool.revoke',
   ConversationSwitched: 'conversation.switched',

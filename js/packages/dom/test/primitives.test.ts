@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { HandleTable } from '../src/handle';
-import { clearHighlights, click, fill, highlight, read, scroll, select } from '../src/primitives';
+import { clearHighlights, click, fill, highlight, read, scroll, select, writeOutput } from '../src/primitives';
 import { scanInteractive } from '../src/scanner';
+import type { ScannedElement } from '../src/scanner';
 
 function mkTable() {
   const table = new HandleTable();
@@ -187,5 +188,87 @@ describe('highlight（指引）', () => {
     vi.advanceTimersByTime(150);
     expect(document.querySelectorAll('[data-ai-highlight]')).toHaveLength(0);
     vi.useRealTimers();
+  });
+});
+
+describe('writeOutput（向输出区写内容）', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  // writeOutput 的目标是「展示区」（div/span），不是可交互元素，
+  // 因此不能靠 scanInteractive 拿 handle —— 直接构造 table。
+  function tableWith(selectors: string[]): HandleTable {
+    const table = new HandleTable();
+    const scanned: ScannedElement[] = selectors.map((sel) => {
+      const el = document.querySelector(sel) as HTMLElement;
+      return {
+        el,
+        tag: el.tagName.toLowerCase(),
+        enabled: true,
+        visible: true,
+      } as ScannedElement;
+    });
+    table.refresh(scanned);
+    return table;
+  }
+
+  it('向 div 写入文本', () => {
+    document.body.innerHTML = `<div id="out">旧内容</div>`;
+    const table = tableWith(['#out']);
+
+    const out = writeOutput(table, 'h1', '新提示');
+    expect(out.ok).toBe(true);
+    expect(document.getElementById('out')!.textContent).toBe('新提示');
+  });
+
+  it('append 模式追加', () => {
+    document.body.innerHTML = `<div id="out">A</div>`;
+    const table = tableWith(['#out']);
+    writeOutput(table, 'h1', 'B', 'append');
+    expect(document.getElementById('out')!.textContent).toBe('AB');
+  });
+
+  it('拒绝表单控件（必须用 fill）', () => {
+    document.body.innerHTML = `<input id="i" /><textarea id="t"></textarea>`;
+    const table = tableWith(['#i', '#t']);
+
+    const a = writeOutput(table, 'h1', 'x');
+    expect(a.ok).toBe(false);
+    expect(a.error?.message).toContain('form control');
+
+    const b = writeOutput(table, 'h2', 'x');
+    expect(b.ok).toBe(false);
+  });
+
+  it('拒绝 contenteditable（可提交的输入）', () => {
+    document.body.innerHTML = `<div id="e" contenteditable="true"></div>`;
+    const table = tableWith(['#e']);
+    const out = writeOutput(table, 'h1', 'x');
+    expect(out.ok).toBe(false);
+    expect(out.error?.message).toContain('contenteditable');
+  });
+
+  it('拒绝 select', () => {
+    document.body.innerHTML = `<select id="s"><option>a</option></select>`;
+    const table = tableWith(['#s']);
+    const out = writeOutput(table, 'h1', 'x');
+    expect(out.ok).toBe(false);
+  });
+
+  it('无效 handle 返回 INVALID_HANDLE', () => {
+    const table = mkTable();
+    const out = writeOutput(table, 'h999', 'x');
+    expect(out.error?.code).toBe('INVALID_HANDLE');
+  });
+
+  it('写入不触发提交', () => {
+    document.body.innerHTML = `<div id="out"></div><button id="b">提交</button>`;
+    const submitted = vi.fn();
+    document.getElementById('b')!.addEventListener('click', submitted);
+    const table = tableWith(['#out']);
+
+    writeOutput(table, 'h1', '提示');
+    expect(submitted).not.toHaveBeenCalled();
   });
 });

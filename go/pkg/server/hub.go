@@ -155,6 +155,16 @@ func (h *Hub) clampTrust(requested core.TrustLevel) core.TrustLevel {
 	return level
 }
 
+// trustCeiling 返回站点门禁允许的最高信任度。
+func (h *Hub) trustCeiling() core.TrustLevel {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	if h.maxTrust == 0 {
+		return core.TrustAct
+	}
+	return h.maxTrust
+}
+
 // SetNotifier 注入工具表变化通知器（在 MCP 层创建后调用）。
 func (h *Hub) SetNotifier(n ToolSetNotifier) {
 	h.mu.Lock()
@@ -435,6 +445,15 @@ func (h *Hub) registerPageTools(pageID string, specs []ToolSpecPayload) {
 				DestructiveHint: sp.Annotations.DestructiveHint,
 				IdempotentHint:  sp.Annotations.IdempotentHint,
 			}
+		}
+		// 信任度取 max(前端声明, 推断值)：前端可提高要求，不可降低。
+		// 若完全信任前端声明，被篡改的前端能把提交按钮声明成 guide 而绕过限制。
+		declared := core.TrustLevel(sp.MinTrust).Clamp()
+		inferred := spec.EffectiveMinTrust() // 此时 MinTrust=0，纯推断
+		if declared > inferred {
+			spec.MinTrust = declared
+		} else {
+			spec.MinTrust = inferred
 		}
 		if err := h.reg.RegisterPageTool(pageID, spec); err != nil {
 			h.log.Warn("register page tool failed", "tool", sp.Name, "err", err)
