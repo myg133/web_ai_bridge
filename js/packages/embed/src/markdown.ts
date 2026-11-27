@@ -40,6 +40,23 @@ function safeUrl(raw: string): string | null {
   return null;
 }
 
+/** splitTableRow 把 "| a | b |" 切成 ["a", "b"]。 */
+function splitTableRow(line: string): string[] {
+  const t = line.trim().replace(/^\|/, '').replace(/\|$/, '');
+  return t.split('|').map((c) => c.trim());
+}
+
+/** parseAlign 解析分隔行里的对齐标记。 */
+function parseAlign(cell: string): string | null {
+  const t = cell.trim();
+  const left = t.startsWith(':');
+  const right = t.endsWith(':');
+  if (left && right) return 'center';
+  if (right) return 'right';
+  if (left) return 'left';
+  return null;
+}
+
 /** renderInline 处理行内语法（输入必须是已转义的文本）。 */
 function renderInline(escaped: string): string {
   let s = escaped;
@@ -91,7 +108,50 @@ export function renderMarkdown(src: string): string {
   let codeLang = '';
   let codeBuf: string[] = [];
   let listType: 'ul' | 'ol' | null = null;
+  let inTable = false;
+  let tableRows: string[][] = [];
+  let tableAlign: (string | null)[] = [];
   let para: string[] = [];
+
+  const flushTable = () => {
+    if (!inTable || tableRows.length === 0) {
+      inTable = false;
+      tableRows = [];
+      tableAlign = [];
+      return;
+    }
+    const header = tableRows[0]!;
+    const body = tableRows.slice(1);
+
+    const alignAttr = (i: number) => {
+      const a = tableAlign[i];
+      return a ? ` style="text-align:${a}"` : '';
+    };
+
+    out.push('<table>');
+    out.push('<thead><tr>');
+    header.forEach((h, i) => {
+      out.push(`<th${alignAttr(i)}>${renderInline(escapeHtml(h))}</th>`);
+    });
+    out.push('</tr></thead>');
+    if (body.length > 0) {
+      out.push('<tbody>');
+      for (const row of body) {
+        out.push('<tr>');
+        // 列数对齐到表头，缺的补空、多的丢弃
+        for (let i = 0; i < header.length; i++) {
+          out.push(`<td${alignAttr(i)}>${renderInline(escapeHtml(row[i] ?? ''))}</td>`);
+        }
+        out.push('</tr>');
+      }
+      out.push('</tbody>');
+    }
+    out.push('</table>');
+
+    inTable = false;
+    tableRows = [];
+    tableAlign = [];
+  };
 
   const flushPara = () => {
     if (para.length === 0) return;
@@ -113,7 +173,8 @@ export function renderMarkdown(src: string): string {
     listType = type;
   };
 
-  for (const line of lines) {
+  for (let li = 0; li < lines.length; li++) {
+    const line = lines[li]!;
     // 代码块边界
     const fence = line.match(/^\s*```(\w*)\s*$/);
     if (fence) {
@@ -170,6 +231,46 @@ export function renderMarkdown(src: string): string {
       continue;
     }
 
+    // 表格。
+    //
+    // 判定顺序很重要：必须「先攒表头，遇到分隔行才确认是表格」。
+    // 若先判断当前行的下一行是否为分隔行，会把分隔行本身也当表头行处理
+    //（历史 bug：|---| 被渲染成 <th>---</th>）。
+    const looksLikeRow = /^\s*\|.*\|\s*$/.test(line);
+    const isSep = /^\s*\|[\s:|-]+\|\s*$/.test(line) && /-/.test(line);
+
+    if (isSep) {
+      // 分隔行：确认前面攒的那一行是表头
+      if (inTable && tableRows.length === 1) {
+        tableAlign = splitTableRow(line).map(parseAlign);
+        continue;
+      }
+      // 没有表头就遇到分隔行：不是表格，当普通文本
+      flushTable();
+    }
+
+    if (looksLikeRow && !inTable) {
+      // 可能是表头：先暂存，看下一行是否分隔行
+      const nextLine = lines[li + 1] ?? '';
+      const nextIsSep = /^\s*\|[\s:|-]+\|\s*$/.test(nextLine) && /-/.test(nextLine);
+      if (nextIsSep) {
+        flushPara();
+        closeList();
+        inTable = true;
+        tableRows = [splitTableRow(line)];
+        continue; // 分隔行由下一次循环处理
+      }
+    }
+
+    if (looksLikeRow && inTable) {
+      tableRows.push(splitTableRow(line));
+      continue;
+    }
+
+    if (inTable) {
+      flushTable();
+    }
+
     // 无序列表
     const ul = line.match(/^\s*[-*+]\s+(.*)$/);
     if (ul) {
@@ -192,6 +293,8 @@ export function renderMarkdown(src: string): string {
     closeList();
     para.push(line);
   }
+
+  flushTable();
 
   // 收尾
   if (inCode && codeBuf.length > 0) {

@@ -191,6 +191,16 @@ const STYLE = `
 .aib-msg[data-role="assistant"] blockquote {
   margin: 8px 0; padding: 4px 12px; border-left: 3px solid #cbd5e1; color: #475569;
 }
+.aib-msg[data-role="assistant"] table {
+  border-collapse: collapse; margin: 8px 0; font-size: 12px;
+  width: 100%; display: block; overflow-x: auto;
+}
+.aib-msg[data-role="assistant"] th,
+.aib-msg[data-role="assistant"] td {
+  border: 1px solid #e5e7eb; padding: 5px 8px; text-align: left;
+}
+.aib-msg[data-role="assistant"] th { background: #f3f4f6; font-weight: 600; }
+.aib-msg[data-role="assistant"] tbody tr:nth-child(even) { background: #fafbfc; }
 .aib-msg[data-role="assistant"] a { color: #2563eb; text-decoration: underline; }
 .aib-msg[data-role="assistant"] hr { border: none; border-top: 1px solid #d1d5db; margin: 10px 0; }
 

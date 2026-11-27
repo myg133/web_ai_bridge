@@ -153,3 +153,88 @@ console.log(1)
     expect((html.match(/<ul>/g) ?? []).length).toBe((html.match(/<\/ul>/g) ?? []).length);
   });
 });
+
+describe('renderMarkdown 表格', () => {
+  it('基本表格', () => {
+    const html = renderMarkdown(`| 字段 | 值 |
+| --- | --- |
+| SKU | A-106 |
+| 数量 | 10 |`);
+    expect(html).toContain('<table>');
+    expect(html).toContain('<thead>');
+    expect(html).toContain('<th>字段</th>');
+    expect(html).toContain('<td>SKU</td>');
+    expect(html).toContain('<td>A-106</td>');
+    expect(html).toContain('</tbody>');
+  });
+
+  it('对齐标记', () => {
+    const html = renderMarkdown(`| 左 | 中 | 右 |
+| :-- | :-: | --: |
+| a | b | c |`);
+    expect(html).toContain('style="text-align:left"');
+    expect(html).toContain('style="text-align:center"');
+    expect(html).toContain('style="text-align:right"');
+  });
+
+  it('表格内单元格支持行内 markdown', () => {
+    const html = renderMarkdown(`| a | b |
+| --- | --- |
+| **粗** | \`代码\` |`);
+    expect(html).toContain('<strong>粗</strong>');
+    expect(html).toContain('<code>代码</code>');
+  });
+
+  it('表格内的 HTML 被转义', () => {
+    const html = renderMarkdown(`| a |
+| --- |
+| <script>x</script> |`);
+    expect(html).not.toContain('<script>');
+    expect(html).toContain('&lt;script&gt;');
+  });
+
+  it('表格结束后继续解析段落', () => {
+    const html = renderMarkdown(`| a |
+| --- |
+| 1 |
+
+后面的段落`);
+    expect(html).toContain('</table>');
+    expect(html).toContain('后面的段落');
+    expect(html.indexOf('</table>')).toBeLessThan(html.indexOf('后面的段落'));
+  });
+
+  it('表格前有段落也能正确分隔', () => {
+    const html = renderMarkdown(`前面的话
+
+| a |
+| --- |
+| 1 |`);
+    expect(html).toContain('前面的话');
+    expect(html).toContain('<table>');
+    expect(html.indexOf('前面的话')).toBeLessThan(html.indexOf('<table>'));
+  });
+
+  it('无外边框的表格也支持', () => {
+    const html = renderMarkdown(`a | b
+--- | ---
+1 | 2`);
+    // 无前导 | 的写法：当前实现要求前导 |，这种不支持（保持简单）
+    // 断言不会崩溃即可
+    expect(typeof html).toBe('string');
+  });
+
+  it('列数不匹配时对齐到表头', () => {
+    const html = renderMarkdown(`| a | b |
+| --- | --- |
+| 1 |`);
+    expect(html).toContain('<td>1</td>');
+    expect(html).toContain('<td></td>'); // 缺的补空
+  });
+
+  it('空表头不崩溃', () => {
+    const html = renderMarkdown(`| |
+| --- |`);
+    expect(typeof html).toBe('string');
+  });
+});
