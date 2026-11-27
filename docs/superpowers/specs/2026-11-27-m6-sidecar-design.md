@@ -55,7 +55,7 @@ M1–M5 让**框架自身**成为一个完整的 MCP Server + 对话回路。但
 | 3 | MCP 端点怎么给 agent | **sidecar 内置 stdio MCP 代理** | agent 只连 stdio，sidecar 转发到框架 HTTP；可缓存、可过滤 |
 | 4 | engine 扩展方式 | **配置驱动 + Go 接口兜底** | 多数 agent 改 YAML 即可；奇特格式才写代码 |
 | 5 | 会话映射存哪 | **框架侧**（`ConversationSession.AgentBinding`） | 属于会话真相；sidecar 重启不丢 |
-| 6 | agent 会话 vs 框架历史 | **信任 agent 的 resume**，框架历史仅首轮播种 | 复用 agent 原生能力；避免 token 爆炸 |
+| 6 | agent 会话 id | **直接用框架的 `Turn.SessionID`**（实测 `pi --session-id` 支持） | 零映射、零状态、无需降级逻辑 |
 | 7 | sidecar 语言 | **Go** | 与框架同栈；进程管理是 Go 强项 |
 
 ---
@@ -473,47 +473,81 @@ args = ["mcp-proxy", "--session", "<sid>", "--upstream", "<url>"]
 
 ## 8. 会话绑定
 
-### 8.1 存储位置
+### 8.1 核心决议：agent 会话 id 就是框架的 SessionID
 
-**框架侧**（唯一真相）：
+**实测确认（2026-11-27）**：`pi --session-id <id>` 是"存在则恢复、不存在则创建"，
+且接受任意合法字符（含框架的 32 位 hex）。
+
+因此 **sidecar 直接把框架的 `Turn.SessionID` 传给 agent**：
+
+```yaml
+engines:
+  pi:
+    command: pi
+    args: ["--print", "--mode", "json",
+           "--session-id", "{{session_id}}",
+           "--session-dir", "/var/lib/sidecar/pi",
+           "{{prompt}}"]
+```
+
+`{{session_id}}` 在**首轮与后续轮都是 `Turn.SessionID`** —— 无需 sidecar 生成、
+无需回传 id、无需映射表。
+
+### 8.2 这带来的简化
+
+| 原设计 | 实测后 |
+|---|---|
+| sidecar 回传 `binding{engine, agentSession}` | ❌ 不需要 —— id 是确定性的 |
+| 框架持久化 `AgentBinding` | 仍保留，但**仅用于跨 engine 场景** |
+| resume 失败降级（首 3s 判错重试） | ❌ 不需要 —— `--session-id` 不存在则自动创建 |
+| sidecar 维护 sessionId 映射 | ❌ 不需要 —— sidecar 完全无状态 |
+
+**框架侧的 `AgentBinding` 降级为可选元数据**：记录"这个会话上次用的哪个 engine"，
+用于多 engine 场景下保持一致（同一会话不应中途换 agent，否则历史对不上）。
+
+### 8.3 workdir 必须按会话隔离
+
+实测发现：**pi 的会话查找依赖 cwd**。
+
+```
+同 cwd + 同 session-dir + 同 id  → ✅ 恢复成功
+不同 cwd + 同 session-dir + 同 id → ❌ 历史丢失
+```
+
+因此 sidecar 必须为每个会话固定 workdir：
 
 ```go
-type ConversationSession struct {
-    ...
-    AgentBinding *AgentBinding
-}
+workDir := filepath.Join(cfg.WorkRoot, sessionID)
 ```
 
-sidecar **无状态**（不持久化 mapping）。每次 `Turn` 里带着 `AgentBinding` 进来，sidecar 据此决定新起还是 resume。
+首次使用时创建，后续沿用。**不要在 run 结束时删除**（否则历史丢失）。
 
-### 8.2 生命周期
+清理策略：`workRoot` 下超过 N 天未访问的目录由宿主/运维清理（与 agent 的
+session 文件生命周期一致，见 §10）。
+
+### 8.4 pi 会话文件位置
+
+`--session-dir` 指定目录后，文件名为 `{ISO时间戳}_{session-id}.jsonl`：
 
 ```
-首次提问:     Binding == nil
-              → sidecar 新起 agent
-              → agent 输出 session id
-              → sidecar 发 binding 事件
-              → 框架写入 ConversationSession.AgentBinding
-
-后续提问:     Binding != nil
-              → sidecar 用 resume_args + binding.AgentSession
-              → 若 resume 失败（session 文件不存在）
-                 → 降级为新起，并返回新 binding
-
-会话被回收:   框架 ReapSessions() 删会话 → binding 一起消失
-              agent 自己的 session 文件需另行清理（见 §10）
+/var/lib/sidecar/pi/sessions/2026-11-27T06-06-52-245Z_625ba4018e2c....jsonl
 ```
 
-### 8.3 resume 失败的降级
+**不要依赖文件名解析** —— 时间戳前缀不可预测。定位会话只用 `--session-id`。
 
-sidecar 无法预先知道 agent 的 session 是否还存在。策略：
+### 8.5 跨 cwd 恢复的备选方案
 
-1. 带 `resume_args` 启动
-2. 若进程在 **首 3 秒内**非零退出且 stderr 含 "session"/"not found" 特征 → 判定 resume 失败
-3. 用 `args`（新会话）重试一次
-4. 若再失败 → 返回 `ChatEvent.error`
+若某场景确实需要变 cwd（例如 agent 要在不同项目目录下工作），
+可用 `--session <文件绝对路径>`（实测可跨 cwd 恢复）。但需要先扫描
+session-dir 找到 `*_{session-id}.jsonl` —— 多一次 IO 且依赖文件名格式，**不推荐**。
 
-**最多重试一次**，避免掩盖真实错误。
+### 8.6 多 engine 场景
+
+同一会话不应中途换 engine（历史格式不兼容）。做法：
+
+- 框架的 `ConversationSession.AgentBinding.Engine` 记录首次使用的 engine
+- 后续回合的 `Turn` 带上它，sidecar 按此选 engine
+- 若用户想换 engine，需新建会话（`conversation.new`）
 
 ---
 
@@ -591,11 +625,14 @@ spawning ──启动成功──→ running ──自然退出──→ done
 
 | 文件 | 改动 |
 |---|---|
-| `core/chat.go` | `ChatEvent` 加 `Binding`；`Turn` 加 `AgentBinding`；新增 `AgentBinding` 类型 |
-| `core/session.go` | `ConversationSession` 加 `AgentBinding` |
-| `server/chatsse.go` | 解析到 `binding` 事件时回调 Hub 写入会话，**不转发** |
-| `server/chatrelay.go` | `pump` 里识别 `Binding` 事件 |
-| `server/chat_handler.go` | 给 run goroutine 加 `recover`（**修复已有缺陷**） |
+| `core/chat.go` | `Turn` 加 `AgentBinding`（可选元数据）；`ChatEvent` 加 `Binding`（可选） | ✅ M6.1 已完成 |
+| `core/session.go` | `ConversationSession` 加 `AgentBinding` | ✅ M6.1 已完成 |
+| `server/chat_handler.go` | 给 run goroutine 加 `recover`（**修复已有缺陷**） | ✅ M6.1 已完成 |
+| `server/chatrelay.go` | 把 `AgentBinding` 放进 `Turn` 下发给 sidecar | M6.2 |
+| `server/chatsse.go` | 若 sidecar 回传 `binding` 事件则写入会话（**当前方案下不需要**） | 按需 |
+
+> M6.1 已把字段与 recover 都加好了（`AgentBinding` 作为可选元数据）。
+> 由于会话 id 是确定性的，M6.2 只剩「把 `AgentBinding` 填进 `Turn`」一处改动。
 
 **框架对 sidecar 的唯一依赖是 HTTP+SSE**（已有），不引入 gRPC 客户端依赖（管理面由运维工具使用）。
 
@@ -662,10 +699,12 @@ sidecar/
 - `callserver`（HTTP+SSE），先支持「每回合新起、不 resume」
 - 用假 agent 脚本跑通端到端
 
-### M6.2 — 会话绑定
-- 框架侧 `AgentBinding`（5 个文件改动）
-- `resume` 路径 + 失败降级
-- `binding` 事件的端到端验证
+### M6.2 — 会话续接（原「会话绑定」，实测后大幅简化）
+- 配置支持 `{{session_id}}` 占位符（engine 层已支持，需在 callserver 传入）
+- workdir 按会话隔离（`{workRoot}/{sessionID}`，不随 run 清理）
+- 框架把 `ConversationSession.AgentBinding` 填进 `Turn`
+- 端到端：两轮对话验证 agent 真的记住了第一轮的内容
+- **不需要**：binding 事件回传、resume 失败降级、sidecar 状态表
 
 ### M6.3 — MCP 代理
 - `mcp-proxy` 子命令
@@ -687,7 +726,8 @@ sidecar/
 ## 16. 未决问题
 
 1. **workdir 隔离强度**：用临时目录 + 覆盖 `HOME` 是否足够？某些 agent 可能读系统级配置。需实测 pi / codex。
-2. **codex 的 session 文件位置**：`~/.codex/sessions` 是否会因 `HOME` 覆盖而隔离，待验证。
+2. **codex 的 session 文件位置**：待验证（M6.1 只测了 pi）。
+   若 `CODEX_HOME` 可控则同样可用确定性 id。
 3. **多 engine 混合**：同一会话能否中途换 engine？（当前设计：不能，binding 绑定 engine）
 4. ~~**流式粒度**~~ **已实测**：
    - **pi 有 token 级增量**：`message_update` 事件的 `assistantMessageEvent.type=="text_delta"` 带 `delta` 字段
