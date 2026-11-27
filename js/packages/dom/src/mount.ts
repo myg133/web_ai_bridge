@@ -1,7 +1,7 @@
 import { MessageType } from '@ai-bridge/core';
 import type { AiClient, PageToolSpec, Snapshot, ToolHost, ToolResult } from '@ai-bridge/core';
 import { HandleTable } from './handle';
-import { clearHighlights, click, fill, highlight, read, scroll, select } from './primitives';
+import { clearHighlights, click, fill, highlight, read, scroll, select, writeOutput } from './primitives';
 import type { ScannedElement } from './scanner';
 import { scanInteractive } from './scanner';
 import { buildSnapshot } from './snapshot';
@@ -190,6 +190,30 @@ export function mountAi(opts: MountOptions): MountedAi {
           },
         },
         run: (a) => select(table, String(a.handle ?? ''), String(a.value ?? '')),
+      },
+      {
+        spec: {
+          name: 'write_output',
+          description:
+            '向页面的展示区域（结果区、提示区）写入文字。只用于输出类元素，不能写表单输入框。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              handle: { type: 'string', description: '目标元素句柄' },
+              text: { type: 'string', description: '要写入的文字' },
+              mode: { type: 'string', enum: ['replace', 'append'], description: '替换或追加' },
+            },
+            required: ['handle', 'text'],
+          },
+          minTrust: 2, // assist：可写提示，但不能替用户提交
+        },
+        run: (a) =>
+          writeOutput(
+            table,
+            String(a.handle ?? ''),
+            String(a.text ?? ''),
+            a.mode === 'append' ? 'append' : 'replace',
+          ),
       },
       {
         spec: {

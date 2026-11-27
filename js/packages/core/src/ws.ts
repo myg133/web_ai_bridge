@@ -1,4 +1,4 @@
-import type { CredentialType, InboundMessage, OutboundMessage, PageInfo } from './protocol';
+import type { CredentialType, InboundMessage, OutboundMessage, PageInfo, TrustLevel } from './protocol';
 import { MessageType } from './protocol';
 
 /** 最小 WebSocket 抽象，便于测试时注入替身。 */
@@ -33,6 +33,11 @@ export interface AiClientOptions {
   credentialHeaders?: Record<string, string>;
   capabilities?: string[];
   page?: PageInfo;
+  /**
+   * 请求的初始信任度。实际生效值会被服务端门禁收敛，
+   * 以 page.ready 下发的 trustLevel 为准。
+   */
+  trustLevel?: TrustLevel;
   socketFactory?: SocketFactory;
   /** 重连初始退避（毫秒），默认 1000。 */
   reconnectBaseMs?: number;
@@ -40,6 +45,38 @@ export interface AiClientOptions {
   reconnectMaxMs?: number;
   /** 心跳间隔（毫秒），默认 20000。 */
   pingIntervalMs?: number;
+}
+
+/** TrustState 是当前信任度状态。 */
+export interface TrustState {
+  /** 实际生效的信任度；未连接时为 null。 */
+  level: TrustLevel | null;
+  /** 站点门禁允许的最高信任度；未连接时为 null。 */
+  ceiling: TrustLevel | null;
+}
+
+const TRUST_NAMES: Record<string, TrustLevel> = { guide: 1, assist: 2, act: 3 };
+
+/** parseTrust 把协议里的字符串/数字收敛为 TrustLevel。 */
+export function parseTrust(v: unknown): TrustLevel | null {
+  if (typeof v === 'number' && v >= 1 && v <= 3) return v as TrustLevel;
+  if (typeof v === 'string') {
+    const n = TRUST_NAMES[v.trim().toLowerCase()];
+    return n ?? null;
+  }
+  return null;
+}
+
+/** trustName 返回可读名称（供 UI 显示）。 */
+export function trustName(level: TrustLevel): string {
+  switch (level) {
+    case 1:
+      return 'guide';
+    case 2:
+      return 'assist';
+    case 3:
+      return 'act';
+  }
 }
 
 export interface AiClientHandlers {
@@ -71,6 +108,12 @@ export class AiClient {
   onInvoke?: (msg: OutboundMessage) => void | Promise<void>;
 
   private readonly handlers: AiClientHandlers;
+  /** 本会话实际生效的信任度（由 page.ready / trust.changed 更新）。 */
+  private trustLevel: TrustLevel | null = null;
+  /** 站点门禁允许的最高信任度。 */
+  private maxTrustLevel: TrustLevel | null = null;
+  private trustListeners = new Set<(state: TrustState) => void>();
+
   private reregisterHooks: Array<() => void> = [];
   private superseding = false;
   /** pending 是连接建立前缓冲的上行消息。 */
@@ -103,6 +146,7 @@ export class AiClient {
         credentialType: this.opts.credentialType,
         credentialHeaders: this.opts.credentialHeaders,
         capabilities: this.opts.capabilities ?? [],
+        ...(this.opts.trustLevel ? { trustLevel: trustName(this.opts.trustLevel) } : {}),
         page: this.opts.page,
       });
       this.startPing();
@@ -122,9 +166,12 @@ export class AiClient {
       if (msg.type === MessageType.PageReady) {
         // 服务端可能分配/纠正 sessionId，记录下来供重连使用
         if (msg.sessionId) this.opts.sessionId = msg.sessionId;
+        this.applyTrust(msg.trustLevel, msg.maxTrustLevel);
         this.handlers.onReady?.(msg);
       } else if (msg.type === MessageType.ToolInvoke) {
         void this.onInvoke?.(msg);
+      } else if (msg.type === MessageType.TrustChanged) {
+        this.applyTrust(msg.trustLevel, msg.maxTrustLevel);
       } else if (msg.type === MessageType.SnapshotRequest) {
         this.handlers.onSnapshotRequest?.(msg);
       }
@@ -202,6 +249,40 @@ export class AiClient {
         break;
       }
     }
+  }
+
+  /** trustState 返回当前信任度状态（未连接时为 null 值）。 */
+  trustState(): TrustState {
+    return { level: this.trustLevel, ceiling: this.maxTrustLevel };
+  }
+
+  /**
+   * options 返回门禁范围内可选的信任度档位。
+   *
+   * 这是「漏斗」的前端一侧：后端是门禁，前端只展示被允许的选项。
+   * 例如门禁为 assist 时，只返回 guide/assist，act 不会出现在列表里。
+   */
+  trustOptions(): TrustLevel[] {
+    const ceiling = this.maxTrustLevel ?? 3;
+    const all: TrustLevel[] = [1, 2, 3];
+    return all.filter((l) => l <= ceiling);
+  }
+
+  /**
+   * setTrust 请求调整信任度（用户主动授权）。
+   *
+   * 服务端会再次收敛到门禁内，实际结果通过 onTrustChanged 回调返回。
+   */
+  setTrust(level: TrustLevel): void {
+    this.send({ type: MessageType.TrustSet, trustLevel: level });
+  }
+
+  /** onTrustChanged 订阅信任度变化，返回取消订阅函数。 */
+  onTrustChanged(fn: (state: TrustState) => void): () => void {
+    this.trustListeners.add(fn);
+    return () => {
+      this.trustListeners.delete(fn);
+    };
   }
 
   /** setUserToken 更新凭证值（下次连接生效）。 */
@@ -287,6 +368,25 @@ export class AiClient {
   /** connected 返回当前是否持有连接对象。 */
   connected(): boolean {
     return this.socket !== null;
+  }
+
+  /** applyTrust 更新本地信任度状态并广播。 */
+  private applyTrust(level: unknown, ceiling: unknown): void {
+    const parsedLevel = parseTrust(level);
+    const parsedCeiling = parseTrust(ceiling);
+    let changed = false;
+    if (parsedLevel !== null && parsedLevel !== this.trustLevel) {
+      this.trustLevel = parsedLevel;
+      changed = true;
+    }
+    if (parsedCeiling !== null && parsedCeiling !== this.maxTrustLevel) {
+      this.maxTrustLevel = parsedCeiling;
+      changed = true;
+    }
+    if (changed) {
+      const state = this.trustState();
+      this.trustListeners.forEach((fn) => fn(state));
+    }
   }
 
   private startPing(): void {

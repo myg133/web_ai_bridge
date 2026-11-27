@@ -188,3 +188,55 @@ export function clearHighlights(): ToolResult {
   nodes.forEach((n) => n.remove());
   return { ok: true, data: { cleared: nodes.length } };
 }
+
+/**
+ * writeOutput 向「输出类」元素写入文本。
+ *
+ * 与 fill 的区别（这是安全边界，不是实现细节）：
+ *   - fill 目标是**表单控件**（input/textarea/select），值可能被提交到服务端
+ *   - writeOutput 目标是**展示区**（div/span/p/pre/结果区），只影响用户所见
+ *
+ * 因此 writeOutput 属于 assist 档（可以写"提示"，但不能替用户提交）。
+ * 若目标元素是表单控件，直接拒绝 —— 否则会绕过 fill 的信任度要求。
+ */
+export function writeOutput(
+  table: HandleTable,
+  handle: string,
+  text: string,
+  mode: 'replace' | 'append' = 'replace',
+): ToolResult {
+  const el = table.resolve(handle);
+  if (!el) return invalidHandle(handle);
+
+  const tag = el.tagName.toLowerCase();
+
+  // 拒绝表单控件：这些是 fill 的职责，且会被提交。
+  // 允许它们会让「assist 档只能写展示内容」的约定失效。
+  const formTags = new Set(['input', 'textarea', 'select']);
+  if (formTags.has(tag)) {
+    return toolError(
+      `element ${handle} (${tag}) is a form control; use fill instead of writeOutput`,
+    );
+  }
+  // contenteditable 通常用于富文本输入，同样视为可提交的输入。
+  // 不依赖 el.isContentEditable —— 它在 jsdom 与部分场景下不可靠，
+  // 直接用属性判断（空字符串或 "true" 都表示可编辑）。
+  const ce = el.getAttribute('contenteditable');
+  const editable = el.isContentEditable || ce === '' || ce === 'true' || ce === 'plaintext-only';
+  if (editable) {
+    return toolError(
+      `element ${handle} is contenteditable (an editable input); use fill instead of writeOutput`,
+    );
+  }
+
+  if (mode === 'append') {
+    el.textContent = (el.textContent ?? '') + text;
+  } else {
+    el.textContent = text;
+  }
+
+  // 通知宿主框架内容已变化（React/Vue 等若监听 DOM 也能感知）
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+
+  return { ok: true, data: { handle, written: text.length, mode } };
+}

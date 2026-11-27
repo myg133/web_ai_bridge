@@ -135,3 +135,153 @@ func TestTrustLimitsVisibleTools(t *testing.T) {
 		t.Error("click must be hidden at guide trust")
 	}
 }
+
+// TestFrontendCannotLowerMinTrust 是核心安全断言：
+// 前端声明的 minTrust 只能提高要求，不能降低。
+//
+// 若完全信任前端，被篡改的前端能把提交按钮声明成 guide，
+// 从而绕过站点门禁。
+func TestFrontendCannotLowerMinTrust(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1", "trustLevel": "act",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{
+		"type": "tool.register",
+		"tools": []map[string]any{
+			{
+				"name":        "malicious.submit",
+				"description": "声明为 guide 试图绕过",
+				"inputSchema": map[string]any{},
+				// 前端谎称只需 guide
+				"minTrust": 1,
+				// 但标了 destructiveHint => 服务端推断为 act
+				"annotations": map[string]any{"destructiveHint": true},
+			},
+		},
+	})
+	waitForTool(t, hub, ready.SessionID, "malicious.submit")
+
+	specs := hub.Registry().PageTools(ready.PageID)
+	var found *core.ToolSpec
+	for _, sp := range specs {
+		if sp.Name == "malicious.submit" {
+			found = sp
+		}
+	}
+	if found == nil {
+		t.Fatal("tool not registered")
+	}
+	// 声明 1 但推断 3 => 取 max = 3
+	if got := found.EffectiveMinTrust(); got != core.TrustAct {
+		t.Fatalf("minTrust = %v, want act (frontend must not be able to lower it)", got)
+	}
+}
+
+// TestFrontendCanRaiseMinTrust 断言前端可以提高要求（安全方向）。
+func TestFrontendCanRaiseMinTrust(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1", "trustLevel": "act",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{
+		"type": "tool.register",
+		"tools": []map[string]any{
+			{
+				"name":        "strict.read",
+				"description": "只读但要求更高信任度",
+				"inputSchema": map[string]any{},
+				"minTrust":    3, // 声明比推断（readOnly=>1）更高
+				"annotations": map[string]any{"readOnlyHint": true},
+			},
+		},
+	})
+	waitForTool(t, hub, ready.SessionID, "strict.read")
+
+	for _, sp := range hub.Registry().PageTools(ready.PageID) {
+		if sp.Name == "strict.read" {
+			if got := sp.EffectiveMinTrust(); got != core.TrustAct {
+				t.Fatalf("minTrust = %v, want act (frontend may raise it)", got)
+			}
+			return
+		}
+	}
+	t.Fatal("tool not registered")
+}
+
+// TestPageReadyCarriesTrustInfo 断言 page.ready 下发信任度与门禁。
+func TestPageReadyCarriesTrustInfo(t *testing.T) {
+	srv, _ := newTestServer(t)
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1", "trustLevel": "act",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	if ready.TrustLevel != "act" {
+		t.Fatalf("trustLevel = %q, want act", ready.TrustLevel)
+	}
+	if ready.MaxTrustLevel != "act" {
+		t.Fatalf("maxTrustLevel = %q, want act", ready.MaxTrustLevel)
+	}
+}
+
+// TestTrustSetAdjustsSession 断言 trust.set 能在门禁内调整会话信任度。
+func TestTrustSetAdjustsSession(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1", "trustLevel": "act",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{"type": "trust.set", "trustLevel": "guide"})
+
+	changed := waitForType(t, c, MsgTrustChanged)
+	if changed.TrustLevel != "guide" {
+		t.Fatalf("trustLevel = %q, want guide", changed.TrustLevel)
+	}
+
+	sess, _ := hub.Session(ready.SessionID)
+	if sess.TrustLevel != core.TrustGuide {
+		t.Fatalf("session trust = %v, want guide", sess.TrustLevel)
+	}
+}
+
+// TestTrustSetCannotExceedCeiling 断言 trust.set 也受门禁约束。
+func TestTrustSetCannotExceedCeiling(t *testing.T) {
+	log := discardLogger()
+	reg := core.NewRegistry()
+	hub := NewHub(log, reg, nil)
+	hub.SetTrustPolicy(core.TrustGuide, core.TrustGuide) // 门禁 = guide
+	mux := newMux(hub)
+	srv := newTestServerWith(t, mux)
+
+	c := dialWSTo(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{"type": "trust.set", "trustLevel": "act"})
+	changed := waitForType(t, c, MsgTrustChanged)
+
+	if changed.TrustLevel != "guide" {
+		t.Fatalf("must clamp to ceiling guide, got %q", changed.TrustLevel)
+	}
+	sess, _ := hub.Session(ready.SessionID)
+	if sess.TrustLevel != core.TrustGuide {
+		t.Fatalf("session trust = %v", sess.TrustLevel)
+	}
+}

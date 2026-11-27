@@ -54,22 +54,56 @@ Python 参考实现（`McpClient` + `ChatHandler`，零三方依赖）、
 | `assist` 提示 | 额外可填输入、写提示（不提交） | `fill` / `select` |
 | `act` 提交 | 额外可点击、提交、触发服务端 API | `click` / `declare()` 的语义工具 |
 
-**三道防线**：
-1. `ToolSpec.MinTrust` —— 工具自己声明所需信任度（`order.submit` 永远是 `act`）
-2. `Catalog.Expose()` —— 信任度不足的工具**不暴露给模型**（避免它反复重试）
-3. `Executor` —— 执行前强制校验，服务端工具同样受约束
+#### 漏斗模型：后端是门禁，前端展示门禁内的选项
 
-配置：
+```
+站点门禁 (后端 Config.MaxTrustLevel)         ← 最后一道闸，不可被前端越过
+    ↓ 收敛
+会话信任度 (page.hello 声明 / trust.set 调整)  ← 用户主动授权的档位
+    ↓ 与工具需求比较
+工具 MinTrust (前端声明，服务端取 max)         ← 前端可提高，不可降低
+```
+
+**三道防线**：
+1. `ToolSpec.MinTrust` —— 工具声明的需求。**取 `max(前端声明, 按 annotations 推断)`**：
+   前端可以提高要求，但不能降低（否则被篡改的前端能把提交按钮声明成 `guide`）
+2. `Catalog.Expose()` —— 信任度不足的工具**不暴露给模型**（避免它反复重试）
+3. `Executor` —— 执行前强制校验，**服务端工具同样受约束**
+
+#### 三层配置在哪
+
+| 层 | 位置 | 谁配 |
+|---|---|---|
+| **站点门禁** | Go `server.Config.MaxTrustLevel` / `DefaultTrustLevel` | 运维/后端 |
+| **会话信任度** | 浏览器 `page.hello` 的 `trustLevel`，或运行时 `trust.set` | 前端/用户 |
+| **工具需求** | 前端注册时 `minTrust`（1/2/3） | 组件作者 |
 
 ```go
+// ① 站点门禁（后端）
 server.Config{
-    DefaultTrustLevel: core.TrustAssist,  // 新会话默认
-    MaxTrustLevel:     core.TrustAct,     // 站点上限（客户端请求会被收敛）
+    DefaultTrustLevel: core.TrustAssist, // 新会话默认
+    MaxTrustLevel:     core.TrustAssist, // 上限：用户不能自己提到 act
 }
 ```
 
-浏览器在 `page.hello` 里声明 `trustLevel`，超过上限时被收敛。
+```ts
+// ② 会话信任度（前端）
+const client = new AiClient({ /* ... */ trustLevel: 2 });
+client.trustOptions();      // => [1, 2]（门禁为 assist 时 act 不会出现）
+client.setTrust(1);         // 用户主动降到 guide
+client.onTrustChanged(({ level, ceiling }) => renderSelector(level, ceiling));
+```
+
+```tsx
+// ③ 工具需求
+<AiTool name="order.submit" minTrust={3} /* ... */ />
+```
+
+`page.ready` 与 `trust.changed` 会下发 `trustLevel` + `maxTrustLevel`，
+前端据此渲染可选档位 —— **超出门禁的选项不显示**。
+
 `conversation.new` 时新对话沿用当前信任度（避免用户困惑）。
+浏览器声明的值总会被服务端 `clampTrust` 再收敛一次。
 
 ### 已知取舍
 

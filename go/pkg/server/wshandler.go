@@ -183,6 +183,9 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		_ = c.enqueue(out)
 		return true
 
+	case MsgTrustSet:
+		return h.handleTrustSet(c, in)
+
 	case MsgConversationNew:
 		_, pageID, siteID, userID := c.meta()
 		if pageID == "" {
@@ -198,6 +201,53 @@ func (h *WSHandler) handle(ctx context.Context, c *conn, in *Inbound) bool {
 		h.log.Debug("unhandled inbound type", "type", in.Type)
 		return true
 	}
+}
+
+// handleTrustSet 处理用户主动调整信任度（在门禁范围内）。
+//
+// 安全要点：客户端**只能降低或在其门禁内提高**，不能越过 MaxTrustLevel。
+// clampTrust 已做收敛，这里只是把结果回传让前端同步 UI。
+func (h *WSHandler) handleTrustSet(c *conn, in *Inbound) bool {
+	sessionID, _, _, _ := c.meta()
+	if sessionID == "" {
+		return true
+	}
+	requested, err := core.ParseTrustLevel(in.TrustLevel)
+	if err != nil {
+		h.log.Warn("invalid trust level in trust.set", "value", in.TrustLevel, "err", err)
+		return true
+	}
+	if requested == 0 {
+		return true // 未指定：忽略
+	}
+
+	effective := h.hub.clampTrust(requested)
+
+	h.hub.mu.Lock()
+	sess, ok := h.hub.sessions[sessionID]
+	if ok {
+		sess.TrustLevel = effective
+		sess.UpdatedAt = time.Now()
+	}
+	h.hub.mu.Unlock()
+	if !ok {
+		return true
+	}
+
+	// 信任度变了，工具表可见性也会变 —— 通知 MCP 侧刷新
+	h.hub.notify(sessionID)
+
+	out, err := EncodeOutbound(Outbound{
+		Type:          MsgTrustChanged,
+		SessionID:     sessionID,
+		TrustLevel:    effective.String(),
+		MaxTrustLevel: h.hub.trustCeiling().String(),
+	})
+	if err != nil {
+		return true
+	}
+	_ = c.enqueueTerminal(out) // 状态通知走终态通道，避开 delta 洪峰
+	return true
 }
 
 func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
@@ -251,10 +301,12 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 
 	pc := h.hub.attachPage(c, page, userID, in.Capabilities)
 
-	// 把（收敛后的）信任度写入会话
+	// 把（收敛后的）信任度写入会话。
+	// 客户端请求可能被门禁压低，因此这里读回实际值再下发。
+	effectiveTrust := h.hub.clampTrust(requested)
 	h.hub.mu.Lock()
 	if sess, ok := h.hub.sessions[pc.SessionID]; ok {
-		sess.TrustLevel = h.hub.clampTrust(requested)
+		sess.TrustLevel = effectiveTrust
 	}
 	h.hub.mu.Unlock()
 
@@ -276,11 +328,13 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 	h.hub.mu.Unlock()
 
 	out, err := EncodeOutbound(Outbound{
-		Type:      MsgPageReady,
-		ClientID:  c.clientID,
-		PageID:    pc.ID,
-		SessionID: pc.SessionID,
-		UserID:    userID,
+		Type:          MsgPageReady,
+		ClientID:      c.clientID,
+		PageID:        pc.ID,
+		SessionID:     pc.SessionID,
+		UserID:        userID,
+		TrustLevel:    effectiveTrust.String(),
+		MaxTrustLevel: h.hub.trustCeiling().String(),
 	})
 	if err != nil {
 		return false

@@ -15,12 +15,17 @@ const (
 	MsgChatMessage     = "chat.message"
 	MsgChatCancel      = "chat.cancel"
 	MsgConversationNew = "conversation.new"
-	MsgPing            = "ping"
+	// MsgTrustSet 让前端在门禁范围内调整会话信任度（用户主动授权）。
+	// 服务端会再次收敛到 [1, MaxTrustLevel]。
+	MsgTrustSet = "trust.set"
+	MsgPing     = "ping"
 )
 
 // 下行消息类型
 const (
-	MsgPageReady            = "page.ready"
+	MsgPageReady = "page.ready"
+	// MsgTrustChanged 在会话信任度变化时下发，让前端刷新可选档位与工具可见性。
+	MsgTrustChanged         = "trust.changed"
 	MsgToolInvoke           = "tool.invoke"
 	MsgToolRevoke           = "tool.revoke"
 	MsgConversationSwitched = "conversation.switched"
@@ -81,6 +86,11 @@ type Outbound struct {
 	PageID    string `json:"pageId,omitempty"`
 	SessionID string `json:"sessionId,omitempty"`
 	UserID    string `json:"userId,omitempty"`
+	// TrustLevel 是本会话**实际生效**的信任度（已收敛到门禁内）。
+	TrustLevel string `json:"trustLevel,omitempty"`
+	// MaxTrustLevel 是站点门禁允许的最高信任度。
+	// 前端据此决定给用户显示哪些可选档位 —— 超出这个范围的选项不该出现。
+	MaxTrustLevel string `json:"maxTrustLevel,omitempty"`
 	// tool.invoke
 	InvokeID    string           `json:"invokeId,omitempty"`
 	Name        string           `json:"name,omitempty"`
@@ -115,6 +125,12 @@ type ToolSpecPayload struct {
 	Description string           `json:"description"`
 	InputSchema map[string]any   `json:"inputSchema"`
 	Annotations *AnnotationsWire `json:"annotations,omitempty"`
+	// MinTrust 是前端声明的信任度需求（1/2/3，0=未声明）。
+	//
+	// 安全约束：服务端取 max(声明值, 按 annotations 推断的值)。
+	// 前端可以提高要求，但不能降低 —— 否则被篡改的前端能把
+	// order.submit 声明成 minTrust=1 从而绕过所有限制。
+	MinTrust int `json:"minTrust,omitempty"`
 }
 
 // ToolResultWire 是浏览器回传的结果。

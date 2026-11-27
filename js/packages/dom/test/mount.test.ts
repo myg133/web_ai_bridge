@@ -43,7 +43,8 @@ describe('mountAi', () => {
     const reg = socket.all('tool.register').at(-1);
     const names = reg.tools.map((t: any) => t.name).sort();
     expect(names).toEqual([
-      'clear_highlights', 'click', 'fill', 'highlight', 'read', 'read_page', 'scroll', 'select',
+      'clear_highlights', 'click', 'fill', 'highlight', 'read', 'read_page', 'scroll',
+      'select', 'write_output',
     ]);
   });
 
