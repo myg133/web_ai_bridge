@@ -105,7 +105,11 @@ type turnRequest struct {
 
 	// Engine 允许指定用哪个 engine（可选，默认取 defaultEngine）。
 	Engine string
-	// AgentSession 是上回合回传的 agent 会话 id（M6.2 使用）。
+	// AgentSession 是 agent 侧的会话标识。
+	//
+	// 实测确认 pi 的 --session-id 是「存在则恢复、不存在则创建」，
+	// 因此默认可直接用框架的 SessionID —— 零映射、零状态。
+	// 留空时自动取 SessionID。
 	AgentSession string
 }
 
@@ -167,15 +171,28 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 		runWorkDir = workDir()
 	}
 
+	// agent 会话 id：优先用框架下发的 AgentSession（跨 engine 场景），
+	// 否则直接用 SessionID（确定性，无需映射）。
+	agentSession := req.AgentSession
+	if agentSession == "" {
+		agentSession = req.SessionID
+	}
+
+	// 该 engine 是否支持按会话 id 恢复。决定 prompt 要不要重放历史。
+	canResume := false
+	if eng, ok := s.registry.Get(engineName); ok {
+		canResume = eng.CanResume()
+	}
+
 	// 先启动 run。失败时还没开始写 SSE，可以返回普通 HTTP 错误码。
 	events, run, err := s.manager.Start(r.Context(), runmanager.StartRequest{
 		SessionID:    req.SessionID,
 		UserID:       req.UserID,
 		EngineName:   engineName,
-		Prompt:       buildPrompt(req),
+		Prompt:       buildPrompt(req, canResume),
 		WorkDir:      runWorkDir,
 		Env:          runEnv,
-		AgentSession: req.AgentSession,
+		AgentSession: agentSession,
 		Registry:     s.registry,
 	})
 	if err != nil {
@@ -212,10 +229,15 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 
 // buildPrompt 把 Turn 组装成给 agent 的文本。
 //
-// M6.1 没有 resume 能力，因此把历史拼进 prompt。
-// M6.2 引入 AgentBinding 后，有绑定时只发本轮文本（历史由 agent 自己维护）。
-func buildPrompt(req turnRequest) string {
-	if len(req.History) <= 1 {
+// 是否重放历史取决于该 engine 是否支持 resume：
+//   - 支持（配置了 resume_args）：agent 自己维护历史，只发本轮文本，
+//     否则会与 agent 自己的历史重复（同一段对话出现两遍）。
+//   - 不支持：把完整历史拼进 prompt，靠重放维持上下文。
+//
+// 判断依据是 engine 的 resume 能力，而不是「有没有 AgentSession」——
+// 后者在确定性 id 方案下永远有值，不能用来区分首轮/后续轮。
+func buildPrompt(req turnRequest, canResume bool) string {
+	if canResume || len(req.History) <= 1 {
 		return req.Text
 	}
 	var b strings.Builder

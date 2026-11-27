@@ -5,10 +5,14 @@ package sidecar_test
 // 这个测试是整个 M6.1 的验收点：它证明框架侧零改动就能接上 sidecar。
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
+	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -364,4 +368,130 @@ func toolAgentPath(t *testing.T) string {
 			map[bool]string{true: ".exe", false: ""}[runtime.GOOS == "windows"])
 	}
 	return bin
+}
+
+// TestResumeKeepsAgentHistory 验证 M6.2 的核心价值：
+// 同一会话的第二轮，agent 能记住第一轮的内容。
+//
+// 用真 pi（若可用）+ 你提供的模型配置。不可用时 skip。
+func TestResumeKeepsAgentHistory(t *testing.T) {
+	if os.Getenv("E2E_REAL_PI") != "1" {
+		t.Skip("set E2E_REAL_PI=1 to run against a real pi binary")
+	}
+
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+	workRoot := t.TempDir()
+
+	// 复用本机的 pi 配置作为模板
+	tmpl := t.TempDir()
+	for _, f := range []string{"auth.json", "models.json", "models.yaml", "models-store.json", "settings.json"} {
+		src := filepath.Join(homeAgentDir(t), f)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		data, err := os.ReadFile(src)
+		if err != nil {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(tmpl, f), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 必须有 auth.json 与 settings.json
+	for _, f := range []string{"auth.json", "settings.json"} {
+		if _, err := os.Stat(filepath.Join(tmpl, f)); err != nil {
+			t.Skipf("pi config %s not available", f)
+		}
+	}
+
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"pi": {
+			Command: "pi",
+			Args: []string{"--print", "--mode", "json",
+				"--session-id", "{{session_id}}", "{{prompt}}"},
+			ResumeArgs: []string{"--print", "--mode", "json",
+				"--session-id", "{{session_id}}", "{{prompt}}"},
+			Parser: "pi",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(discard, runmanager.Limits{TurnTimeout: 120 * time.Second})
+	callSrv := callserver.New(callserver.Options{
+		Log: discard, Manager: mgr, Registry: reg, DefaultEngine: "pi",
+		WorkRoot:         workRoot,
+		TemplateAgentDir: tmpl,
+		SidecarBinary:    "pi-not-used", // pi 不需要 mcp-proxy 的 sidecar binary
+		FrameworkMCPBase: "",            // 不启用 MCP，只测续会话
+	})
+	ts := httptest.NewServer(callSrv.Handler())
+	defer ts.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+	defer cancel()
+
+	// 第一轮：让它记住一个数字
+	res1 := postTurnRaw(t, ctx, ts.URL, map[string]any{
+		"SessionID": "resume-test-001",
+		"Text":      "记住这个数字：7391。只回复 OK。",
+	})
+	_ = res1
+
+	// 第二轮：问它记不记得（无 History，完全靠 agent 自己的会话）
+	res2 := postTurnRaw(t, ctx, ts.URL, map[string]any{
+		"SessionID": "resume-test-001",
+		"Text":      "我刚才让你记的数字是多少？只回答数字。",
+	})
+
+	if !strings.Contains(res2, "7391") {
+		t.Fatalf("agent did not remember across turns: %q", res2)
+	}
+}
+
+func homeAgentDir(t *testing.T) string {
+	t.Helper()
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home dir")
+	}
+	return filepath.Join(home, ".pi", "agent")
+}
+
+// postTurnRaw 发一个回合，返回拼接后的文本。
+func postTurnRaw(t *testing.T, ctx context.Context, baseURL string, body map[string]any) string {
+	t.Helper()
+	raw, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/turn", bytes.NewReader(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	var text strings.Builder
+	sc := bufio.NewScanner(resp.Body)
+	sc.Buffer(make([]byte, 0, 64*1024), 8<<20)
+	for sc.Scan() {
+		line := sc.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		var ev core.ChatEvent
+		if err := json.Unmarshal([]byte(strings.TrimSpace(strings.TrimPrefix(line, "data:"))), &ev); err != nil {
+			continue
+		}
+		if ev.Type == core.ChatEventDelta {
+			text.WriteString(ev.Text)
+		}
+		if ev.Type == core.ChatEventError {
+			t.Fatalf("turn error: %s", ev.Message)
+		}
+	}
+	return text.String()
 }

@@ -7,6 +7,13 @@ server:
   admin_addr: "127.0.0.1:9101" # 管理面（gRPC，M6.4）
   admin_token_env: SIDECAR_ADMIN_TOKEN
 
+  # --- M6.3：MCP 集成（每会话 agent 配置）---
+  # 三者齐全才启用；缺项时 agent 仍能对话，但看不到页面工具。
+  work_root: "/var/lib/ai-bridge-sidecar"   # 每会话工作目录的根
+  template_agent_dir: "/etc/ai-bridge/agent-template"  # 凭证模板（运维提供）
+  framework_mcp_base: "http://localhost:8080"          # 框架 MCP 根地址
+  # sidecar_binary: "/usr/local/bin/sidecar"  # 省略时用 os.Executable()
+
 limits:
   max_concurrent_total: 20
   max_concurrent_per_engine: 10
@@ -18,11 +25,14 @@ limits:
 engines:
   pi:
     command: pi
-    args: ["--print", "--mode", "json", "{{prompt}}"]
-    # pi 的续会话：--continue 沿用最近的会话。
-    # 注意：当前实现要求 resume_args 含 {{session_id}}，而 pi 用 --continue
-    # 不显式接收 id。因此这里暂时不配 resume_args（M6.2 会用
-    # PI_CODING_AGENT_SESSION_DIR + 会话目录隔离来实现精确续会话）。
+    # --session-id：实测「存在则恢复、不存在则创建」，可直接用框架的会话 id。
+    # 配合 per-session 的 workdir（sidecar 已按会话隔离），续会话可靠工作。
+    args: ["--print", "--mode", "json",
+           "--session-id", "{{session_id}}", "{{prompt}}"]
+    # 配置了 resume_args 即表示「该 engine 支持按会话恢复」：
+    # sidecar 只发本轮文本，历史由 pi 自己维护（避免重复重放）。
+    resume_args: ["--print", "--mode", "json",
+                  "--session-id", "{{session_id}}", "{{prompt}}"]
     parser: pi
 
   codex:
