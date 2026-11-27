@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -76,5 +78,40 @@ func TestMessageTimestamp(t *testing.T) {
 	sess.AppendHistory("user", "x")
 	if sess.History[0].At.Before(before) {
 		t.Fatal("timestamp not set")
+	}
+}
+
+func TestChatEventBindingSerializes(t *testing.T) {
+	ev := ChatEvent{
+		Type: ChatEventDone,
+		Binding: &AgentBinding{
+			Engine:       "codex",
+			AgentSession: "sess-1",
+			BoundAt:      time.Now(),
+		},
+	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"engine":"codex"`) {
+		t.Fatalf("binding not serialized: %s", b)
+	}
+	if !strings.Contains(string(b), `"agentSession":"sess-1"`) {
+		t.Fatalf("agentSession not serialized: %s", b)
+	}
+}
+
+func TestTurnCarriesAgentBinding(t *testing.T) {
+	turn := Turn{
+		SessionID:    "s1",
+		AgentBinding: &AgentBinding{Engine: "pi", AgentSession: "ps-1"},
+	}
+	b, err := json.Marshal(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), `"AgentBinding"`) {
+		t.Fatalf("Turn should serialize AgentBinding: %s", b)
 	}
 }

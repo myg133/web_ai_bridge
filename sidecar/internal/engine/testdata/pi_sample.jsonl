@@ -1,0 +1,13 @@
+{"type":"session","version":3,"id":"sess-pi-001","timestamp":"2026-11-27T05:30:12.035Z","cwd":"/tmp"}
+{"type":"agent_start"}
+{"type":"turn_start"}
+{"type":"message_start","message":{"role":"user","content":[{"type":"text","text":"你好"}]}}
+{"type":"message_start","message":{"role":"assistant","content":[]}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_start","contentIndex":0}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"你"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_delta","contentIndex":0,"delta":"好"}}
+{"type":"message_update","assistantMessageEvent":{"type":"text_end","contentIndex":0}}
+{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"你好"}]}}
+{"type":"turn_end","message":{"role":"assistant","content":[{"type":"text","text":"你好"}]},"toolResults":[]}
+{"type":"agent_end","messages":[]}
+{"type":"agent_settled","aborted":false}

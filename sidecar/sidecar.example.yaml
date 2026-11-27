@@ -1,0 +1,47 @@
+# AI-Bridge Sidecar 示例配置
+#
+# 每一项都会在启动时校验；校验通过即保证能加载成功。
+
+server:
+  call_addr: ":9100"          # 调用面（框架 RemoteChatURL 指向这里）
+  admin_addr: "127.0.0.1:9101" # 管理面（gRPC，M6.4）
+  admin_token_env: SIDECAR_ADMIN_TOKEN
+
+limits:
+  max_concurrent_total: 20
+  max_concurrent_per_engine: 10
+  turn_timeout_seconds: 300   # 单回合总超时
+  kill_grace_ms: 2000         # SIGTERM 后等待，再 SIGKILL
+  max_output_lines: 10000     # 单 run 的 stdout 行数上限
+  max_line_bytes: 1048576     # 单行字节上限（防巨行打爆内存）
+
+engines:
+  pi:
+    command: pi
+    args: ["--print", "--mode", "json", "{{prompt}}"]
+    # pi 的续会话：--continue 沿用最近的会话。
+    # 注意：当前实现要求 resume_args 含 {{session_id}}，而 pi 用 --continue
+    # 不显式接收 id。因此这里暂时不配 resume_args（M6.2 会用
+    # PI_CODING_AGENT_SESSION_DIR + 会话目录隔离来实现精确续会话）。
+    parser: pi
+
+  codex:
+    command: codex
+    # --dangerously-bypass-approvals-and-sandbox 是必须的：
+    # 实测不加此参数时，任何 MCP 工具调用都会返回
+    #   "MCP tool call requires approval, but approval policy is never"
+    args:
+      - "exec"
+      - "--json"
+      - "--skip-git-repo-check"
+      - "--dangerously-bypass-approvals-and-sandbox"
+      - "{{prompt}}"
+    resume_args:
+      - "exec"
+      - "resume"
+      - "{{session_id}}"
+      - "--json"
+      - "--skip-git-repo-check"
+      - "--dangerously-bypass-approvals-and-sandbox"
+      - "{{prompt}}"
+    parser: codex

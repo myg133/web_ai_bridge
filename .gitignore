@@ -22,3 +22,7 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 .venv/
+
+# sidecar 测试用的编译产物
+sidecar/testdata/testagent
+sidecar/testdata/testagent.exe

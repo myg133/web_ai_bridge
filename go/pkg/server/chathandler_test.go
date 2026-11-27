@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
+	"github.com/coder/websocket"
 )
 
 func TestChatMessageStreamsToPage(t *testing.T) {
@@ -205,4 +206,87 @@ func TestServerWiresConfiguredHandler(t *testing.T) {
 		}
 	}
 	t.Fatal("never received chat.done")
+}
+
+// panicHandler 在 Handle 里 panic，用于验证框架不会因此崩溃。
+type panicHandler struct{}
+
+func (p *panicHandler) Handle(ctx context.Context, turn core.Turn) (<-chan core.ChatEvent, error) {
+	panic("boom from agent")
+}
+
+// TestHandlerPanicDoesNotCrashServer 断言 handler panic 只影响当前回合，
+// 不会带崩进程（否则所有用户的连接都会断）。
+func TestHandlerPanicDoesNotCrashServer(t *testing.T) {
+	srv, hub := newTestServer(t)
+	relay := NewChatRelay(hub.log, hub)
+	relay.SetHandler(&panicHandler{})
+	hub.SetChatRelay(relay)
+
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readMsg(t, c)
+
+	writeMsg(t, c, map[string]any{"type": "chat.message", "text": "x"})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msg := readMsg(t, c)
+		if msg.Type == MsgChatError {
+			if !strings.Contains(msg.Message, "internal error") {
+				t.Fatalf("unexpected message: %q", msg.Message)
+			}
+			return
+		}
+	}
+	t.Fatal("expected chat.error after handler panic")
+}
+
+// TestServerStillUsableAfterHandlerPanic 断言 panic 之后服务器仍能处理新回合。
+func TestServerStillUsableAfterHandlerPanic(t *testing.T) {
+	srv, hub := newTestServer(t)
+	relay := NewChatRelay(hub.log, hub)
+	relay.SetHandler(&panicHandler{})
+	hub.SetChatRelay(relay)
+
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readMsg(t, c)
+
+	// 第一回合 panic
+	writeMsg(t, c, map[string]any{"type": "chat.message", "text": "first"})
+	waitForChatError(t, c)
+
+	// 换成正常 handler，第二回合应成功
+	relay.SetHandler(&scriptedHandler{events: []core.ChatEvent{
+		{Type: core.ChatEventDelta, Text: "ok"},
+		{Type: core.ChatEventDone, StopReason: core.StopEndTurn},
+	}})
+	writeMsg(t, c, map[string]any{"type": "chat.message", "text": "second"})
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		msg := readMsg(t, c)
+		if msg.Type == MsgChatDone {
+			return
+		}
+	}
+	t.Fatal("server not usable after a panicking turn")
+}
+
+func waitForChatError(t *testing.T, c *websocket.Conn) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if readMsg(t, c).Type == MsgChatError {
+			return
+		}
+	}
+	t.Fatal("expected chat.error")
 }

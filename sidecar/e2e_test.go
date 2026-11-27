@@ -1,0 +1,254 @@
+package sidecar_test
+
+// 端到端：浏览器 WS → 框架 → sidecar(HTTP+SSE) → 假 agent 进程 → 原路返回。
+//
+// 这个测试是整个 M6.1 的验收点：它证明框架侧零改动就能接上 sidecar。
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/aibridge/ai-bridge/go/pkg/server"
+	"github.com/aibridge/ai-bridge/sidecar/internal/callserver"
+	"github.com/aibridge/ai-bridge/sidecar/internal/config"
+	"github.com/aibridge/ai-bridge/sidecar/internal/engine"
+	"github.com/aibridge/ai-bridge/sidecar/internal/runmanager"
+	"github.com/coder/websocket"
+)
+
+func testAgentPath(t *testing.T) string {
+	t.Helper()
+	root, err := filepath.Abs(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "testdata", "testagent.exe")
+	if runtime.GOOS != "windows" {
+		bin = filepath.Join(root, "testdata", "testagent")
+	}
+	if _, err := os.Stat(bin); err != nil {
+		t.Fatalf("testagent not built; run: go build -o testdata/testagent%s ./internal/testagent", bin[len(bin)-4:])
+	}
+	return bin
+}
+
+// TestFrameworkToSidecarToAgent 验证完整链路。
+func TestFrameworkToSidecarToAgent(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	// --- 1. 起 sidecar ---
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"fake": {Command: testAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(discard, runmanager.Limits{TurnTimeout: 20 * time.Second})
+	callSrv := callserver.New(callserver.Options{
+		Log: discard, Manager: mgr, Registry: reg, DefaultEngine: "fake",
+	})
+	sidecarTS := httptest.NewServer(callSrv.Handler())
+	defer sidecarTS.Close()
+
+	// --- 2. 起框架，RemoteChatURL 指向 sidecar ---
+	fw := server.NewServer(discard, server.Config{
+		RemoteChatURL: sidecarTS.URL + "/chat/turn",
+	})
+	fwTS := httptest.NewServer(fw.Handler())
+	defer fwTS.Close()
+
+	// --- 3. 浏览器连接并发消息 ---
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	conn := dial(t, ctx, fwTS.URL)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+
+	writeJSON(t, ctx, conn, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readJSON(t, ctx, conn) // page.ready
+
+	writeJSON(t, ctx, conn, map[string]any{"type": "chat.message", "text": "你好"})
+
+	var text strings.Builder
+	var done bool
+	for !done {
+		msg := readJSON(t, ctx, conn)
+		switch msg["type"] {
+		case "chat.delta":
+			if s, ok := msg["text"].(string); ok {
+				text.WriteString(s)
+			}
+		case "chat.done":
+			done = true
+		case "chat.error":
+			t.Fatalf("chat error: %v", msg["message"])
+		}
+	}
+
+	if !strings.Contains(text.String(), "你好") {
+		t.Fatalf("reply = %q, want to contain 你好", text.String())
+	}
+
+	// 框架应已写入会话历史
+	var found bool
+	for _, s := range fw.Hub().Sessions() {
+		if len(s.History) == 2 {
+			found = true
+			if s.History[0].Role != "user" || s.History[0].Content != "你好" {
+				t.Fatalf("unexpected history[0]: %+v", s.History[0])
+			}
+			if s.History[1].Role != "assistant" || !strings.Contains(s.History[1].Content, "你好") {
+				t.Fatalf("unexpected history[1]: %+v", s.History[1])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("history not recorded in framework; sessions=%d", len(fw.Hub().Sessions()))
+	}
+}
+
+// TestSidecarUnavailableProducesChatError 断言 sidecar 不可用时，
+// 用户收到明确的 chat.error 而不是一直转圈。
+func TestSidecarUnavailableProducesChatError(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	fw := server.NewServer(discard, server.Config{
+		// 指向一个不存在的端口
+		RemoteChatURL: "http://127.0.0.1:1/chat/turn",
+	})
+	fwTS := httptest.NewServer(fw.Handler())
+	defer fwTS.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	conn := dial(t, ctx, fwTS.URL)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+
+	writeJSON(t, ctx, conn, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readJSON(t, ctx, conn)
+
+	writeJSON(t, ctx, conn, map[string]any{"type": "chat.message", "text": "x"})
+
+	deadline := time.After(10 * time.Second)
+	for {
+		select {
+		case <-deadline:
+			t.Fatal("expected chat.error when sidecar is unreachable")
+		default:
+		}
+		msg := readJSON(t, ctx, conn)
+		if msg["type"] == "chat.error" {
+			return
+		}
+	}
+}
+
+// TestMultiTurnKeepsHistory 断言多回合时历史被逐步累积。
+func TestMultiTurnKeepsHistory(t *testing.T) {
+	discard := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"fake": {Command: testAgentPath(t), Args: []string{"{{prompt}}"}, Parser: "codex"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(discard, runmanager.Limits{TurnTimeout: 20 * time.Second})
+	callSrv := callserver.New(callserver.Options{
+		Log: discard, Manager: mgr, Registry: reg, DefaultEngine: "fake",
+	})
+	sidecarTS := httptest.NewServer(callSrv.Handler())
+	defer sidecarTS.Close()
+
+	fw := server.NewServer(discard, server.Config{RemoteChatURL: sidecarTS.URL + "/chat/turn"})
+	fwTS := httptest.NewServer(fw.Handler())
+	defer fwTS.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+	defer cancel()
+
+	conn := dial(t, ctx, fwTS.URL)
+	defer conn.Close(websocket.StatusNormalClosure, "")
+
+	writeJSON(t, ctx, conn, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	readJSON(t, ctx, conn)
+
+	for i, text := range []string{"第一句", "第二句"} {
+		writeJSON(t, ctx, conn, map[string]any{"type": "chat.message", "text": text})
+
+		var done bool
+		for !done {
+			msg := readJSON(t, ctx, conn)
+			switch msg["type"] {
+			case "chat.done":
+				done = true
+			case "chat.error":
+				t.Fatalf("turn %d error: %v", i, msg["message"])
+			}
+		}
+	}
+
+	for _, s := range fw.Hub().Sessions() {
+		if len(s.History) == 4 {
+			return // 两轮 × (user + assistant)
+		}
+	}
+	t.Fatalf("expected 4 history entries after two turns")
+}
+
+// --- 辅助 ---
+
+func dial(t *testing.T, ctx context.Context, httpURL string) *websocket.Conn {
+	t.Helper()
+	wsURL := "ws" + strings.TrimPrefix(httpURL, "http") + "/ws"
+	c, _, err := websocket.Dial(ctx, wsURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func writeJSON(t *testing.T, ctx context.Context, c *websocket.Conn, v any) {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Write(ctx, websocket.MessageText, raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readJSON(t *testing.T, ctx context.Context, c *websocket.Conn) map[string]any {
+	t.Helper()
+	rctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	_, raw, err := c.Read(rctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
