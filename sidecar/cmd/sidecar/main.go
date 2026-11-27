@@ -25,6 +25,12 @@ import (
 )
 
 func main() {
+	// 子命令分发必须在 flag.Parse 之前：mcp-proxy 由 agent 进程启动，
+	// 走 stdio 协议，不接受主命令的参数。
+	if len(os.Args) > 1 && os.Args[1] == "mcp-proxy" {
+		os.Exit(runMCPProxy(os.Args[2:]))
+	}
+
 	cfgPath := flag.String("config", "sidecar.yaml", "path to sidecar config")
 	defaultEngine := flag.String("engine", "", "default engine when the turn does not specify one")
 	flag.Parse()
@@ -72,8 +78,36 @@ func main() {
 		MaxLineBytes:           cfg.Limits.MaxLineBytes,
 	})
 
+	// MCP 集成：为每会话准备 agent 配置（含 mcp.json）。
+	// 三者齐全才启用；缺项时 agent 仍可对话，但拿不到页面工具。
+	sidecarBin := cfg.Server.SidecarBinary
+	if sidecarBin == "" {
+		if exe, err := os.Executable(); err == nil {
+			sidecarBin = exe
+		}
+	}
+	if cfg.Server.TemplateAgentDir != "" && cfg.Server.FrameworkMCPBase != "" {
+		// 启动时校验模板可用性 —— 缺凭证会让每个回合都失败，
+		// 与其运行期才发现，不如启动即拒绝。
+		if _, err := os.Stat(cfg.Server.TemplateAgentDir); err != nil {
+			log.Error("template_agent_dir not usable", "dir", cfg.Server.TemplateAgentDir, "err", err)
+			os.Exit(1)
+		}
+		log.Info("mcp integration enabled",
+			"template", cfg.Server.TemplateAgentDir,
+			"framework", cfg.Server.FrameworkMCPBase,
+			"workRoot", cfg.Server.WorkRoot)
+	} else {
+		log.Warn("mcp integration disabled: template_agent_dir or framework_mcp_base not set; " +
+			"agents will not see page tools")
+	}
+
 	srv := callserver.New(callserver.Options{
 		Log: log, Manager: mgr, Registry: reg, DefaultEngine: def,
+		WorkRoot:         cfg.Server.WorkRoot,
+		TemplateAgentDir: cfg.Server.TemplateAgentDir,
+		SidecarBinary:    sidecarBin,
+		FrameworkMCPBase: cfg.Server.FrameworkMCPBase,
 	})
 
 	httpSrv := &http.Server{
