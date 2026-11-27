@@ -1,7 +1,7 @@
 import { MessageType } from '@ai-bridge/core';
 import type { AiClient, PageToolSpec, Snapshot, ToolHost, ToolResult } from '@ai-bridge/core';
 import { HandleTable } from './handle';
-import { click, fill, read, scroll, select } from './primitives';
+import { clearHighlights, click, fill, highlight, read, scroll, select } from './primitives';
 import type { ScannedElement } from './scanner';
 import { scanInteractive } from './scanner';
 import { buildSnapshot } from './snapshot';
@@ -142,6 +142,7 @@ export function mountAi(opts: MountOptions): MountedAi {
           description: '获取当前页面的结构化快照：可交互元素、它们的 handle、标签与当前值。',
           inputSchema: NO_PARAMS,
           annotations: { readOnlyHint: true },
+          minTrust: 1, // guide：只读
         },
         run: () => {
           scan();
@@ -154,6 +155,7 @@ export function mountAi(opts: MountOptions): MountedAi {
           description: '点击页面上的一个元素。handle 来自 read_page 的返回。',
           inputSchema: HANDLE_PARAM,
           annotations: { destructiveHint: true },
+          minTrust: 3, // act：点击可能触发提交
         },
         run: (a) => click(table, String(a.handle ?? '')),
       },
@@ -161,6 +163,7 @@ export function mountAi(opts: MountOptions): MountedAi {
         spec: {
           name: 'fill',
           description: '向输入框或文本域填入文本。',
+          minTrust: 2, // assist：修改输入但不提交
           inputSchema: {
             type: 'object',
             properties: {
@@ -176,6 +179,7 @@ export function mountAi(opts: MountOptions): MountedAi {
         spec: {
           name: 'select',
           description: '在下拉框中选择一项，可传 option 的 value 或可见文本。',
+          minTrust: 2, // assist
           inputSchema: {
             type: 'object',
             properties: {
@@ -193,8 +197,37 @@ export function mountAi(opts: MountOptions): MountedAi {
           description: '读取某个元素当前的文本、值、选项与可用状态。',
           inputSchema: HANDLE_PARAM,
           annotations: { readOnlyHint: true },
+          minTrust: 1, // guide
         },
         run: (a) => read(table, String(a.handle ?? '')),
+      },
+      {
+        spec: {
+          name: 'highlight',
+          description:
+            '在页面上用方框标出某个元素，并可选显示说明文字。只做视觉指引，不改变页面状态。',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              handle: { type: 'string', description: '元素句柄' },
+              label: { type: 'string', description: '显示在框旁的说明' },
+            },
+            required: ['handle'],
+          },
+          annotations: { readOnlyHint: true },
+          minTrust: 1, // guide：指引是低信任度下的主要手段
+        },
+        run: (a) => highlight(table, String(a.handle ?? ''), a.label ? String(a.label) : undefined),
+      },
+      {
+        spec: {
+          name: 'clear_highlights',
+          description: '清除页面上所有指引框。',
+          inputSchema: NO_PARAMS,
+          annotations: { readOnlyHint: true },
+          minTrust: 1,
+        },
+        run: () => clearHighlights(),
       },
       {
         spec: {
@@ -202,6 +235,7 @@ export function mountAi(opts: MountOptions): MountedAi {
           description: '把元素滚动到视野中央。',
           inputSchema: HANDLE_PARAM,
           annotations: { readOnlyHint: true },
+          minTrust: 1, // guide
         },
         run: (a) => scroll(table, String(a.handle ?? '')),
       },

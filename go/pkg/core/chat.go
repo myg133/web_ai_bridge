@@ -63,6 +63,9 @@ type Turn struct {
 	Attachments []Attachment
 	// AgentBinding 是上回合 sidecar 回传的绑定；为空表示首次调用。
 	AgentBinding *AgentBinding
+	// TrustLevel 是本次会话允许的信任度，供 agent 参考
+	//（真正的强制校验在 Executor 里，这里是让 agent 少做无用尝试）。
+	TrustLevel TrustLevel
 }
 
 // ChatEvent 是回合事件流中的一项。

@@ -52,7 +52,10 @@ type Inbound struct {
 	// CredentialHeaders 是 credentialType=header 时的自定义头。
 	CredentialHeaders map[string]string `json:"credentialHeaders,omitempty"`
 	Capabilities      []string          `json:"capabilities,omitempty"`
-	Page              *PagePayload      `json:"page,omitempty"`
+	// TrustLevel 是请求的信任度（"guide" / "assist" / "act"）。
+	// 实际生效值受站点配置上限约束，见 Config.MaxTrustLevel。
+	TrustLevel string       `json:"trustLevel,omitempty"`
+	Page       *PagePayload `json:"page,omitempty"`
 	// tool.register / tool.unregister
 	Tools []ToolSpecPayload `json:"tools,omitempty"`
 	Names []string          `json:"names,omitempty"`

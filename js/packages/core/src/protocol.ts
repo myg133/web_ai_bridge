@@ -10,6 +10,9 @@ export interface Annotations {
   idempotentHint?: boolean;
 }
 
+/** 信任度：1=guide（只读+指引）2=assist（可填输入）3=act（可提交）。 */
+export type TrustLevel = 1 | 2 | 3;
+
 export interface ToolSpec {
   name: string;
   title?: string;
@@ -17,6 +20,14 @@ export interface ToolSpec {
   scope: Scope;
   inputSchema: Record<string, unknown>;
   annotations?: Annotations;
+  /**
+   * 执行该工具所需的最低信任度。
+   *
+   * 由工具自身声明，不是框架猜的 —— order.submit 永远是 3，
+   * 不因站点把默认信任度调宽松而被误放行。
+   * 省略时由服务端按 annotations 与 scope 推断。
+   */
+  minTrust?: TrustLevel;
   timeoutMs?: number;
 }
 

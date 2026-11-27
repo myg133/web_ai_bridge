@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"sync"
 	"time"
 )
@@ -65,6 +66,17 @@ func (e *Executor) Invoke(ctx context.Context, sessionID, exposedName string, ar
 	}
 	if target == nil {
 		return Fail(ErrInvalidTool, "tool not found: "+exposedName, false)
+	}
+
+	// 信任度校验：这是安全边界的关键点。
+	//
+	// 必须在**任何**执行之前拦截 —— 服务端工具和页面工具一视同仁，
+	// 否则「信任度只能拦住页面点击」这个假设会让服务端副作用漏网。
+	if need := target.Spec.EffectiveMinTrust(); !sess.TrustLevel.Allows(need) {
+		return Fail(ErrTrustInsufficient,
+			fmt.Sprintf("tool %q requires trust level %q, but this session allows %q",
+				exposedName, need.String(), sess.TrustLevel.Clamp().String()),
+			true) // 可重试：用户提升信任度后再试应当成功
 	}
 
 	if target.Scope == ScopeServer {

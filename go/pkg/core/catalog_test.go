@@ -27,7 +27,7 @@ func TestExposeServerToolKeepsName(t *testing.T) {
 	reg := NewRegistry()
 	_ = reg.RegisterServerTool(&ToolSpec{Name: "order.submit", Description: "提交订单"})
 	c := NewCatalog(reg, &fakePages{})
-	sess := &ConversationSession{ID: "s1"}
+	sess := &ConversationSession{TrustLevel: TrustAct, ID: "s1"}
 	tools := c.Expose(sess)
 	if len(tools) != 1 || tools[0].ToolName != "order.submit" {
 		t.Fatalf("unexpected tools: %+v", tools)
@@ -42,7 +42,7 @@ func TestExposeSinglePageToolUsesBaseName(t *testing.T) {
 	_ = reg.RegisterPageTool("p1", &ToolSpec{Name: "order.submit", Description: "提交订单"})
 	pages := &fakePages{pages: map[string][]string{"s1": {"p1"}}, labels: map[string]string{"p1": "订单详情"}}
 	c := NewCatalog(reg, pages)
-	tools := c.Expose(&ConversationSession{ID: "s1"})
+	tools := c.Expose(&ConversationSession{TrustLevel: TrustAct, ID: "s1"})
 	got := findTool(tools, "order.submit")
 	if got == nil {
 		t.Fatalf("base name expected, got %+v", tools)
@@ -62,7 +62,7 @@ func TestExposeDuplicatePageToolsGetSuffix(t *testing.T) {
 		labels: map[string]string{"p1": "订单A", "p2": "订单B"},
 	}
 	c := NewCatalog(reg, pages)
-	tools := c.Expose(&ConversationSession{ID: "s1"})
+	tools := c.Expose(&ConversationSession{TrustLevel: TrustAct, ID: "s1"})
 	if findTool(tools, "order.submit") != nil {
 		t.Fatal("base name must be disambiguated when duplicated")
 	}
@@ -85,7 +85,7 @@ func TestExposePageToolCollidingWithServerToolGetsSuffix(t *testing.T) {
 	_ = reg.RegisterPageTool("p1", &ToolSpec{Name: "order.submit", Description: "页面提交"})
 	pages := &fakePages{pages: map[string][]string{"s1": {"p1"}}, labels: map[string]string{"p1": "订单详情"}}
 	c := NewCatalog(reg, pages)
-	tools := c.Expose(&ConversationSession{ID: "s1"})
+	tools := c.Expose(&ConversationSession{TrustLevel: TrustAct, ID: "s1"})
 	if findTool(tools, "order.submit") == nil {
 		t.Fatal("server tool must keep base name")
 	}

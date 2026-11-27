@@ -44,6 +44,33 @@ Python 参考实现（`McpClient` + `ChatHandler`，零三方依赖）、
 
 **五个里程碑全部完成。**
 
+### 信任度（渐进授权）
+
+三档递进，按「对界面的影响」划分，而非按技术手段：
+
+| 级别 | 允许 | 对应原语 |
+|---|---|---|
+| `guide` 指引 | 只读 + 在 UI 上画框标注 | `read_page` / `read` / `scroll` / `highlight` |
+| `assist` 提示 | 额外可填输入、写提示（不提交） | `fill` / `select` |
+| `act` 提交 | 额外可点击、提交、触发服务端 API | `click` / `declare()` 的语义工具 |
+
+**三道防线**：
+1. `ToolSpec.MinTrust` —— 工具自己声明所需信任度（`order.submit` 永远是 `act`）
+2. `Catalog.Expose()` —— 信任度不足的工具**不暴露给模型**（避免它反复重试）
+3. `Executor` —— 执行前强制校验，服务端工具同样受约束
+
+配置：
+
+```go
+server.Config{
+    DefaultTrustLevel: core.TrustAssist,  // 新会话默认
+    MaxTrustLevel:     core.TrustAct,     // 站点上限（客户端请求会被收敛）
+}
+```
+
+浏览器在 `page.hello` 里声明 `trustLevel`，超过上限时被收敛。
+`conversation.new` 时新对话沿用当前信任度（避免用户困惑）。
+
 ### 已知取舍
 
 上线前请先看 **[生产部署检查清单](docs/guides/production-checklist.md)**。摘要：

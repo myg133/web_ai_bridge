@@ -41,6 +41,8 @@ type ConversationSession struct {
 	// AgentBinding 是该会话绑定的外部 agent 上下文（M6）。
 	// 由框架持有，sidecar 无状态。
 	AgentBinding *AgentBinding
+	// TrustLevel 是该会话当前允许的信任度（来自站点配置，可由用户提升）。
+	TrustLevel TrustLevel
 }
 
 // AppendHistory 追加一条历史消息并更新时间戳。

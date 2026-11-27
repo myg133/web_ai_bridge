@@ -32,7 +32,7 @@ describe('mountAi', () => {
     document.body.innerHTML = '';
   });
 
-  it('registers the six primitives plus read_page', async () => {
+  it('registers all primitives including highlight', async () => {
     const { socket, client, host } = setup(`<button>提交</button>`);
     const ai = mountAi({ client, host, root: document.body });
     client.connect();
@@ -42,7 +42,9 @@ describe('mountAi', () => {
 
     const reg = socket.all('tool.register').at(-1);
     const names = reg.tools.map((t: any) => t.name).sort();
-    expect(names).toEqual(['click', 'fill', 'read', 'read_page', 'scroll', 'select']);
+    expect(names).toEqual([
+      'clear_highlights', 'click', 'fill', 'highlight', 'read', 'read_page', 'scroll', 'select',
+    ]);
   });
 
   it('read_page returns a snapshot with handles', async () => {

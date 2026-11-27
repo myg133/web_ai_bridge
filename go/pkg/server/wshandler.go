@@ -240,7 +240,23 @@ func (h *WSHandler) handleHello(c *conn, in *Inbound) bool {
 		userID = "anonymous"
 	}
 
+	// 信任度：客户端可请求，但会被收敛到站点策略上限。
+	// 未请求时用默认值。解析失败按未指定处理（不因脏数据拒绝连接）。
+	requested, terr := core.ParseTrustLevel(in.TrustLevel)
+	if terr != nil {
+		h.log.Warn("invalid trust level in page.hello; using default",
+			"value", in.TrustLevel, "err", terr)
+		requested = 0
+	}
+
 	pc := h.hub.attachPage(c, page, userID, in.Capabilities)
+
+	// 把（收敛后的）信任度写入会话
+	h.hub.mu.Lock()
+	if sess, ok := h.hub.sessions[pc.SessionID]; ok {
+		sess.TrustLevel = h.hub.clampTrust(requested)
+	}
+	h.hub.mu.Unlock()
 
 	// 登记凭证到会话（仅内存态，不落库、不写日志）
 	if in.UserToken != "" || len(in.CredentialHeaders) > 0 {

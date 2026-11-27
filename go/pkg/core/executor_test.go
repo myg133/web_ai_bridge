@@ -82,7 +82,7 @@ func newTestExecutor(t *testing.T) (*Executor, *Registry, *fakeTransport, *fakeP
 	}
 	cat := NewCatalog(reg, pages)
 	tr := &fakeTransport{}
-	store := &fakeStore{sess: &ConversationSession{ID: "s1", SiteID: "acme.com", UserID: "u1"}}
+	store := &fakeStore{sess: &ConversationSession{TrustLevel: TrustAct, ID: "s1", SiteID: "acme.com", UserID: "u1"}}
 	return NewExecutor(cat, store, tr, 50*time.Millisecond), reg, tr, pages
 }
 
