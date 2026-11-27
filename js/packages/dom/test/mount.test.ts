@@ -218,3 +218,30 @@ describe('重连后重新注册', () => {
     ai.dispose();
   });
 });
+
+describe('declare 立即生效', () => {
+  beforeEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('declare 后无需手动 sync 即注册并上行', () => {
+    const { socket, client, host } = setup(`<button id="submit">提交订单</button>`);
+    const ai = mountAi({ client, host, root: document.body });
+    client.connect();
+    socket.open();
+    ai.sync();
+
+    const before = socket.all('tool.register').at(-1).tools.map((t: any) => t.name);
+    expect(before).not.toContain('order.submit');
+
+    ai.declare({
+      selector: '#submit',
+      name: 'order.submit',
+      description: '提交订单',
+      params: { type: 'object', properties: {}, required: [] },
+    });
+
+    const after = socket.all('tool.register').at(-1).tools.map((t: any) => t.name);
+    expect(after).toContain('order.submit');
+  });
+});

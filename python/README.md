@@ -17,7 +17,11 @@ client = McpClient("https://ai-bridge.example.com", session_id="<sessionId>")
 client.initialize()
 
 for tool in client.list_tools():
-    print(tool["name"], tool["description"])
+    print(tool.name, tool.description)   # Tool 是 dataclass
+
+# 需要完整字段（scope/annotations）时：
+for spec in client.list_tool_specs():
+    print(spec.name, spec.scope, spec.annotations)
 
 result = client.call_tool("order.submit", {"sku": "A-1"})
 print(result.text)
@@ -26,7 +30,7 @@ print(result.text)
 ### 2. 作为 ChatHandler 服务（框架回调你）
 
 ```python
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import ThreadingHTTPServer
 from ai_bridge import ChatHandler, ChatEvent, sse_response
 
 class MyAgent(ChatHandler):
@@ -35,8 +39,9 @@ class MyAgent(ChatHandler):
         yield ChatEvent.delta("收到：" + turn.text)
         yield ChatEvent.done("end_turn")
 
-# 用标准库起一个 SSE 端点
-server = HTTPServer(("0.0.0.0", 9000), sse_response(MyAgent()))
+# 必须用 ThreadingHTTPServer：单线程 HTTPServer 会让 SSE 流串行化，
+# 第二个回合要等第一个回合的流结束才能开始。
+server = ThreadingHTTPServer(("0.0.0.0", 9000), sse_response(MyAgent()))
 server.serve_forever()
 ```
 

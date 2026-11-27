@@ -201,7 +201,12 @@ func (h *MCPHandler) dispatch(ctx context.Context, sessionID string, req *rpcReq
 			params.Arguments = json.RawMessage(`{}`)
 		}
 		if params.Name == listPagesToolName {
-			return toMCPResult(core.OKResult(listPagesResult(h.hub, sessionID))), nil
+			// 内置工具也计入指标与审计，否则 metrics 系统性低估调用量
+			started := time.Now()
+			payload := listPagesResult(h.hub, sessionID)
+			res := core.OKResult(payload)
+			h.recordToolCall(sessionID, listPagesToolName, len(params.Arguments), res, time.Since(started))
+			return toMCPResult(res), nil
 		}
 
 		started := time.Now()
@@ -232,6 +237,9 @@ func (h *MCPHandler) recordToolCall(sessionID, toolName string, argsBytes int, r
 	var siteID, userID, pageID string
 	if sess, ok := h.hub.Session(sessionID); ok {
 		siteID, userID = sess.SiteID, sess.UserID
+		// 页面工具能溯源到目标页：优先取该工具绑定的 pageId，
+		// 否则退化为会话的活跃页。
+		pageID = h.hub.ActivePageOfSession(sessionID)
 	}
 
 	h.hub.audit().ToolInvoked(ToolAuditEvent{

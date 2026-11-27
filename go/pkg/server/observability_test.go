@@ -238,3 +238,120 @@ func TestTurnMetrics(t *testing.T) {
 type writerFunc func([]byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
+
+// TestSnapshotMetricsAreCounted 断言快照接受/丢弃被计数（此前恒为 0）。
+func TestSnapshotMetricsAreCounted(t *testing.T) {
+	srv, hub := newTestServer(t)
+	c := dialWS(t, srv)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	_ = readMsg(t, c)
+
+	// 1 条有效快照
+	writeMsg(t, c, map[string]any{
+		"type":     "snapshot.update",
+		"snapshot": map[string]any{"rev": 5, "elements": []map[string]any{}},
+	})
+	// 1 条过期快照（rev 更小）
+	writeMsg(t, c, map[string]any{
+		"type":     "snapshot.update",
+		"snapshot": map[string]any{"rev": 1, "elements": []map[string]any{}},
+	})
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		m := hub.Metrics().Snapshot()
+		if m.SnapshotsAccepted >= 1 && m.SnapshotsDropped >= 1 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("snapshot metrics not counted: %+v", hub.Metrics().Snapshot())
+}
+
+// TestListPagesIsCounted 断言内置工具也计入 toolCalls（此前被提前 return 绕过）。
+func TestListPagesIsCounted(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := NewServer(log, Config{})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	c := dialWS(t, ts)
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+
+	before := srv.Hub().Metrics().Snapshot().ToolCalls
+	rpcCall(t, ts, ready.SessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "list_pages"},
+	})
+	after := srv.Hub().Metrics().Snapshot().ToolCalls
+	if after != before+1 {
+		t.Fatalf("list_pages not counted: before=%d after=%d", before, after)
+	}
+}
+
+// TestAuditPageIDIsPopulated 断言审计事件能溯源到页面。
+func TestAuditPageIDIsPopulated(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	auditor := &capturingAuditor{}
+	srv := NewServer(log, Config{Auditor: auditor})
+	ts := httptest.NewServer(srv.Handler())
+	t.Cleanup(ts.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	c, _, err := websocket.Dial(ctx, "ws"+ts.URL[4:]+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close(websocket.StatusNormalClosure, "")
+
+	writeMsg(t, c, map[string]any{
+		"type": "page.hello", "clientId": "c1", "userId": "u1",
+		"page": map[string]any{"origin": "https://acme.com"},
+	})
+	ready := readMsg(t, c)
+	writeMsg(t, c, map[string]any{
+		"type":  "tool.register",
+		"tools": []map[string]any{{"name": "x.y", "description": "d", "inputSchema": map[string]any{}}},
+	})
+	waitForTool(t, srv.Hub(), ready.SessionID, "x.y")
+
+	go func() {
+		for {
+			out, err := readMsgAsync(ctx, c)
+			if err != nil {
+				return
+			}
+			if out.Type == MsgToolInvoke {
+				writeMsg(t, c, map[string]any{
+					"type": "tool.result", "invokeId": out.InvokeID,
+					"result": map[string]any{"ok": true},
+				})
+				return
+			}
+		}
+	}()
+
+	rpcCall(t, ts, ready.SessionID, map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": "x.y"},
+	})
+
+	auditor.mu.Lock()
+	defer auditor.mu.Unlock()
+	if len(auditor.tools) == 0 {
+		t.Fatal("no audit event recorded")
+	}
+	last := auditor.tools[len(auditor.tools)-1]
+	if last.PageID == "" {
+		t.Fatalf("audit PageID must not be empty: %+v", last)
+	}
+}

@@ -61,6 +61,7 @@ func (h *WSHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send:         make(chan []byte, 256),
 		terminal:     make(chan []byte, 16),
 		fallbackSite: core.NormalizeOrigin(r.Host),
+		onDrop:       func() { h.hub.metrics.MessagesDropped.Add(1) },
 	}
 	ctx := r.Context()
 

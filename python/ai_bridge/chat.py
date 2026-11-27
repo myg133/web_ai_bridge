@@ -140,9 +140,13 @@ def sse_response(handler: ChatHandler, path: str = "/chat/turn") -> type:
 
     用法::
 
-        server = HTTPServer(("0.0.0.0", 9000), sse_response(MyAgent()))
+        from http.server import ThreadingHTTPServer
+        server = ThreadingHTTPServer(("0.0.0.0", 9000), sse_response(MyAgent()))
 
     只处理 ``POST {path}``，其余请求返回 404。
+
+    **务必配 ThreadingHTTPServer**：单线程 ``HTTPServer`` 会让多个回合的
+    SSE 流串行化，第二个请求要等第一个流写完才能开始。
     """
 
     class Handler(BaseHTTPRequestHandler):

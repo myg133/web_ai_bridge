@@ -10,7 +10,11 @@ func (h *WSHandler) handleSnapshotUpdate(c *conn, in *Inbound) bool {
 		return true
 	}
 	if in.Snapshot != nil {
-		h.hub.snapshots.put(pageID, in.Snapshot)
+		if h.hub.snapshots.put(pageID, in.Snapshot) {
+			h.hub.metrics.SnapshotsAccepted.Add(1)
+		} else {
+			h.hub.metrics.SnapshotsDropped.Add(1)
+		}
 	}
 	h.hub.touchPage(pageID)
 	return true

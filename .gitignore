@@ -15,3 +15,10 @@ dist/
 
 # 构建产物（由 pnpm build 生成）
 js/packages/*/dist/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/

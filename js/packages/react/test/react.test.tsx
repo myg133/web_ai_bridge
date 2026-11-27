@@ -238,3 +238,34 @@ describe('AiChatPanel', () => {
     expect(screen.getByText('模型不可用')).toBeTruthy();
   });
 });
+
+describe('同名工具引用计数', () => {
+  it('一个承载者卸载时不会摘掉另一个仍存活的同名工具', async () => {
+    const { sockets, factory } = makeFactory();
+    const { rerender } = render(
+      <AiBridgeProvider wsUrl="ws://x/ws" socketFactory={factory}>
+        <AiTool name="dup.name" description="A" params={{ type: 'object' }} onInvoke={async () => ({ ok: true as const })} />
+        <AiTool name="dup.name" description="B" params={{ type: 'object' }} onInvoke={async () => ({ ok: true as const })} />
+      </AiBridgeProvider>,
+    );
+    await act(async () => {
+      sockets[0]!.open();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(sockets[0]!.all('tool.register').length).toBeGreaterThan(0));
+
+    // 卸载其中一个（保留另一个）
+    await act(async () => {
+      rerender(
+        <AiBridgeProvider wsUrl="ws://x/ws" socketFactory={factory}>
+          <AiTool name="dup.name" description="A" params={{ type: 'object' }} onInvoke={async () => ({ ok: true as const })} />
+        </AiBridgeProvider>,
+      );
+      await new Promise((r) => setTimeout(r, 20));
+    });
+
+    const last = sockets[0]!.all('tool.register').at(-1);
+    const names = last.tools.map((t: any) => t.name);
+    expect(names).toContain('dup.name');
+  });
+});

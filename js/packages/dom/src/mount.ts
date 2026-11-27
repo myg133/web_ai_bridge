@@ -36,6 +36,11 @@ export interface MountOptions {
   /** 显式指定挂载代号；省略时自动分配单调递增值。 */
   epoch?: number;
   /**
+   * 该页面声明的能力标签，随 page.hello 上报给服务端。
+   * 服务端可用它做工具表裁剪或路由决策。
+   */
+  capabilities?: string[];
+  /**
    * 是否自动监听 DOM 变化并重新扫描 + 上报快照，默认 true。
    * 关闭后需手动调用 sync()。
    */
@@ -252,6 +257,10 @@ export function mountAi(opts: MountOptions): MountedAi {
     },
     declare(d: DeclareOptions) {
       declared.set(d.name, d);
+      // 立刻注册并同步 —— 否则指南里「declare 即可提升为语义工具」
+      // 在用户不手动再调 sync() 时是空操作。
+      registerAll();
+      opts.host.syncTools();
     },
     handleTable() {
       return table;

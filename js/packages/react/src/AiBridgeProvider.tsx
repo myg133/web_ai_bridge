@@ -124,7 +124,9 @@ export function AiBridgeProvider(props: AiBridgeProviderProps): ReactNode {
           ctx.host.syncTools();
         },
         unregister(name) {
-          ctx.host.removeTool(name);
+          // 用 releaseTool 而非 removeTool：同名工具可能有多个持有者，
+          // 只有一个卸载时不应把仍存活的另一个一起摘掉。
+          ctx.host.releaseTool(name);
         },
       }
     : null, [ctx]);

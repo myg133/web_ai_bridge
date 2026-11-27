@@ -18,7 +18,7 @@ import type { Widget } from './widget';
 
 export interface EmbedHandle {
   /** 运行时注入或更换用户凭证。 */
-  connect(opts: { token?: string; credentialType?: EmbedConfig['credentialType'] }): void;
+  connect(opts: { token?: string; userId?: string; credentialType?: EmbedConfig['credentialType'] }): void;
   /** 打开 / 关闭浮层。 */
   open(): void;
   close(): void;
@@ -114,6 +114,7 @@ export function createEmbed(opts: CreateEmbedOptions): EmbedHandle {
   return {
     connect(next) {
       if (next.token !== undefined) client.setUserToken(next.token);
+      if (next.userId !== undefined) client.setUserId(next.userId);
       if (next.credentialType) client.setCredentialType(next.credentialType);
       // 凭证变化需要重连才能生效（page.hello 携带 token）
       client.reconnect();

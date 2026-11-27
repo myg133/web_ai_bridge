@@ -82,6 +82,8 @@ type conn struct {
 	terminal    chan []byte
 	onClose     map[int]func()
 	nextWatchID int
+	// onDrop 在消息因队列满被丢弃时调用（用于指标）。
+	onDrop func()
 }
 
 // NewHub 创建 Hub。
@@ -506,6 +508,9 @@ func (c *conn) enqueue(raw []byte) error {
 		return nil
 	default:
 		c.dropped++
+		if c.onDrop != nil {
+			c.onDrop()
+		}
 		return fmt.Errorf("send queue full for client %s", c.clientID)
 	}
 }

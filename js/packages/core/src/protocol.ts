@@ -121,6 +121,7 @@ export const MessageType = {
   ToolRevoke: 'tool.revoke',
   ConversationSwitched: 'conversation.switched',
   SnapshotRequest: 'snapshot.request',
+  TurnStarted: 'turn.started',
   ChatDelta: 'chat.delta',
   ChatDone: 'chat.done',
   ChatError: 'chat.error',

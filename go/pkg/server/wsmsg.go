@@ -25,10 +25,13 @@ const (
 	MsgToolRevoke           = "tool.revoke"
 	MsgConversationSwitched = "conversation.switched"
 	MsgSnapshotRequest      = "snapshot.request"
-	MsgChatDelta            = "chat.delta"
-	MsgChatDone             = "chat.done"
-	MsgChatError            = "chat.error"
-	MsgError                = "error"
+	// MsgTurnStarted 在回合开始后立刻下发，携带 turnId。
+	// 让前端在收到第一个 delta 之前就能取消回合。
+	MsgTurnStarted = "turn.started"
+	MsgChatDelta   = "chat.delta"
+	MsgChatDone    = "chat.done"
+	MsgChatError   = "chat.error"
+	MsgError       = "error"
 )
 
 // Inbound 是浏览器 → 框架的统一信封。

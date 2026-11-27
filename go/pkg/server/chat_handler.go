@@ -49,6 +49,12 @@ func (h *WSHandler) startChatTurn(c *conn, in *Inbound) {
 		return
 	}
 
+	// 立刻告知前端 turnId：否则用户在第一个 delta 到达前点「停止」
+	// 时没有 turnId 可取消，按钮表现为无效。
+	if raw, err := EncodeOutbound(Outbound{Type: MsgTurnStarted, TurnID: turnID}); err == nil {
+		_ = c.enqueueTerminal(raw) // 走终态通道，避开 delta 洪峰
+	}
+
 	// 必须在 goroutine 里跑 handler：
 	// handler 内部很可能同步调用 agent.Client.CallTool，而工具执行结果
 	// 需要 WS 读循环投递 tool.result。若在读循环里同步调用，就会死锁。

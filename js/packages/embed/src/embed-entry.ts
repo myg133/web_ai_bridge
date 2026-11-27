@@ -22,7 +22,11 @@ import type { EmbedHandle } from './embed';
 export interface AiBridgeGlobal {
   version: string;
   /** 运行时注入凭证并重连。 */
-  connect(opts: { token?: string; credentialType?: 'bearer' | 'cookie' | 'header' }): void;
+  connect(opts: {
+    token?: string;
+    userId?: string;
+    credentialType?: 'bearer' | 'cookie' | 'header';
+  }): void;
   open(): void;
   close(): void;
   toggle(): void;
@@ -53,7 +57,11 @@ export function install(doc: Document = document, win: Window = window): AiBridg
   // 在 create() 之前调用 connect() 时，凭证先暂存在这里，
   // 待实例创建后立即应用。否则「拿到 token 再创建」这种最安全的
   // 接入顺序会静默丢凭证（用户降级为 anonymous 并与其他用户共享会话）。
-  let pendingCredentials: { token?: string; credentialType?: EmbedConfig['credentialType'] } | null = null;
+  let pendingCredentials: {
+    token?: string;
+    userId?: string;
+    credentialType?: EmbedConfig['credentialType'];
+  } | null = null;
 
   const global: AiBridgeGlobal = {
     version: VERSION,
@@ -83,6 +91,7 @@ export function install(doc: Document = document, win: Window = window): AiBridg
       const merged = { ...base, ...(opts.config ?? {}) };
       if (pendingCredentials) {
         if (pendingCredentials.token !== undefined) merged.token = pendingCredentials.token;
+        if (pendingCredentials.userId !== undefined) merged.userId = pendingCredentials.userId;
         if (pendingCredentials.credentialType) merged.credentialType = pendingCredentials.credentialType;
       }
       const handle = createEmbed({

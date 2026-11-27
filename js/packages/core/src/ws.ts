@@ -73,6 +73,8 @@ export class AiClient {
   private readonly handlers: AiClientHandlers;
   private reregisterHooks: Array<() => void> = [];
   private superseding = false;
+  /** pending 是连接建立前缓冲的上行消息。 */
+  private pending: InboundMessage[] = [];
   /** subscribers 是 onMessage 的订阅集合，供协议扩展（如 ChatClient）复用同一条连接。 */
   private readonly subscribers = new Set<(msg: OutboundMessage) => void>();
 
@@ -104,6 +106,8 @@ export class AiClient {
         page: this.opts.page,
       });
       this.startPing();
+      // 先冲刷连接前缓冲的消息（多数是 page.hello 与 tool.register）
+      this.flushPending();
       // 重连后服务端已重置该页面的工具表，必须重新注册。
       for (const hook of this.reregisterHooks) hook();
     };
@@ -134,6 +138,9 @@ export class AiClient {
       if (this.socket !== socket) return;
       this.stopPing();
       this.handlers.onClose?.();
+      // 连上又断开：缓冲里可能残留未发消息。清空以免在下次连接
+      // 乱序重放（reregister 钩子会重新生成当前状态）。
+      this.pending = [];
       if (!this.closed) this.scheduleReconnect();
     };
 
@@ -155,13 +162,56 @@ export class AiClient {
   }
 
   /** send 发送一条上行消息。 */
+  /**
+   * send 发送一条上行消息。
+   *
+   * 连接尚未 OPEN 时（CONNECTING）**缓冲**而不是直接写 socket：
+   * 浏览器规范要求 CONNECTING 状态下 send() 抛 InvalidStateError，
+   * 而调用方（React effect、mountAi 的 sync、embed 的自动挂载）
+   * 往往在 connect() 之后立刻 send。若不缓冲，这会在 React effect 里
+   * 抛错并卸载整棵组件树，或让一行 <script> 接入直接失效。
+   */
   send(msg: InboundMessage): void {
-    this.socket?.send(JSON.stringify(msg));
+    const socket = this.socket;
+    if (!socket) {
+      // 尚未 connect()：缓冲，等 onopen 后统一冲刷
+      this.pending.push(msg);
+      return;
+    }
+    // 浏览器 WebSocket 在 CONNECTING 时 send 会抛；FakeSocket 无此限制。
+    const state = (socket as unknown as { readyState?: number }).readyState;
+    if (state === 0 /* CONNECTING */) {
+      this.pending.push(msg);
+      return;
+    }
+    socket.send(JSON.stringify(msg));
+  }
+
+  /** flushPending 在 onopen 后把缓冲的消息按序冲刷出去。 */
+  private flushPending(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    const queued = this.pending;
+    this.pending = [];
+    for (const msg of queued) {
+      try {
+        socket.send(JSON.stringify(msg));
+      } catch {
+        // 极端情况（刚 open 又立刻关闭）：停止冲刷，剩余消息丢弃。
+        // 重连后调用方会通过 reregister 钩子重建状态。
+        break;
+      }
+    }
   }
 
   /** setUserToken 更新凭证值（下次连接生效）。 */
   setUserToken(token: string | undefined): void {
     this.opts.userToken = token;
+  }
+
+  /** setUserId 更新用户标识（下次连接生效）。 */
+  setUserId(userId: string | undefined): void {
+    this.opts.userId = userId;
   }
 
   /** setCredentialType 更新凭证类型（下次连接生效）。 */

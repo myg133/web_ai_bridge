@@ -141,3 +141,89 @@ describe('AiClient', () => {
     vi.useRealTimers();
   });
 });
+
+/**
+ * 真实浏览器语义：WebSocket 在 CONNECTING 状态调用 send() 会抛
+ * InvalidStateError。验收这条是因为它曾导致 React 挂载崩溃、
+ * embed.js 一行接入失效（调用方在 connect() 后立刻 send）。
+ */
+class StrictSocket implements WebSocketLike {
+  sent: string[] = [];
+  readyState = 0; // CONNECTING
+  onopen: ((ev: unknown) => void) | null = null;
+  onclose: ((ev: unknown) => void) | null = null;
+  onerror: ((ev: unknown) => void) | null = null;
+  onmessage: ((ev: { data: string }) => void) | null = null;
+
+  send(data: string): void {
+    if (this.readyState === 0) {
+      throw new Error('InvalidStateError: Still in CONNECTING state.');
+    }
+    this.sent.push(data);
+  }
+  close(): void {}
+  open(): void {
+    this.readyState = 1; // OPEN
+    this.onopen?.({});
+  }
+  all(type: string): any[] {
+    return this.sent.map((s) => JSON.parse(s)).filter((m) => m.type === type);
+  }
+}
+
+describe('CONNECTING 状态下的 send（真实浏览器语义）', () => {
+  it('does not throw when sending before the socket is open', () => {
+    const socket = new StrictSocket();
+    const client = new AiClient({
+      url: 'ws://x/ws',
+      clientId: 'c1',
+      userToken: 'tok',
+      socketFactory: () => socket,
+    });
+
+    client.connect();
+    // 此刻 readyState === 0，直接 send 会抛 —— 必须被缓冲
+    expect(() => client.send({ type: 'tool.register', tools: [] })).not.toThrow();
+    expect(socket.sent).toHaveLength(0);
+  });
+
+  it('flushes buffered messages in order after open', () => {
+    const socket = new StrictSocket();
+    const client = new AiClient({
+      url: 'ws://x/ws',
+      clientId: 'c1',
+      socketFactory: () => socket,
+    });
+    client.connect();
+
+    client.send({ type: 'tool.register', tools: [] });
+    client.send({ type: 'snapshot.update', snapshot: { rev: 1, elements: [] } });
+
+    socket.open();
+
+    // page.hello 由 onopen 发出，其后是缓冲的两条，顺序保持
+    const types = socket.sent.map((s) => JSON.parse(s).type);
+    expect(types).toEqual(['page.hello', 'tool.register', 'snapshot.update']);
+  });
+
+  it('真实场景：mount 时立即 register 不会崩溃', () => {
+    // 复刻 React/embed 的调用序：connect() -> defineTool + syncTools()
+    const socket = new StrictSocket();
+    const client = new AiClient({
+      url: 'ws://x/ws',
+      clientId: 'c1',
+      socketFactory: () => socket,
+    });
+    client.connect();
+
+    expect(() =>
+      client.send({
+        type: 'tool.register',
+        tools: [{ name: 'x.y', description: 'd', inputSchema: {} }],
+      }),
+    ).not.toThrow();
+
+    socket.open();
+    expect(socket.all('tool.register')).toHaveLength(1);
+  });
+});

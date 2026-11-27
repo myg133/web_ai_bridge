@@ -75,6 +75,12 @@ export class ChatClient {
   private dispatch(msg: OutboundMessage): void {
     const turnId = msg.turnId ?? '';
     switch (msg.type) {
+      case MessageType.TurnStarted: {
+        // 回合已开始：记住 turnId，让 cancel() 在首个 delta 之前
+        // 也能正确取消（否则「停止」按钮是静默无效的）。
+        if (turnId) this.activeTurnId = turnId;
+        return;
+      }
       case MessageType.ChatDelta: {
         if (turnId) {
           this.activeTurnId = turnId;

@@ -88,3 +88,23 @@ describe('ChatClient', () => {
     expect(onDelta).not.toHaveBeenCalled();
   });
 });
+
+describe('cancel 在首个 delta 之前可用', () => {
+  it('turn.started 后立即 cancel 能发出 chat.cancel', () => {
+    const socket = new FakeSocket();
+    const client = new AiClient({ url: 'ws://x/ws', clientId: 'c1', socketFactory: () => socket });
+    const chat = new ChatClient({ client });
+    client.connect();
+    socket.open();
+
+    chat.send('查订单');
+    // 服务端先回 turn.started，尚未有任何 delta
+    socket.emit({ type: 'turn.started', turnId: 'turn-xyz' });
+
+    chat.cancel();
+
+    const cancels = socket.all('chat.cancel');
+    expect(cancels).toHaveLength(1);
+    expect(cancels[0].turnId).toBe('turn-xyz');
+  });
+});

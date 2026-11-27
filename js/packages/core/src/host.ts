@@ -16,6 +16,13 @@ export class ToolHost {
   private readonly client: AiClient;
   private readonly handlers = new Map<string, ToolHandler>();
   private readonly specs = new Map<string, PageToolSpec>();
+  /**
+   * 同名工具的引用计数。
+   *
+   * 多个组件可能声明同名工具（例如同一工具在页面多处出现）。
+   * 若不做引用计数，其中一个卸载就会把仍存活的另一个一起摘掉。
+   */
+  private readonly refcount = new Map<string, number>();
 
   constructor(options: ToolHostOptions) {
     this.client = options.client;
@@ -23,14 +30,35 @@ export class ToolHost {
 
   /** defineTool 注册（或覆盖）一个页面工具。 */
   defineTool(spec: PageToolSpec, handler: ToolHandler): void {
+    // 首次注册才累加；重复定义（同一持有者重渲染）不应重复计数。
+    if (!this.handlers.has(spec.name)) {
+      this.refcount.set(spec.name, (this.refcount.get(spec.name) ?? 0) + 1);
+    }
     this.specs.set(spec.name, spec);
     this.handlers.set(spec.name, handler);
+  }
+
+  /**
+   * releaseTool 减少同名工具的引用计数；归零时才真正移除。
+   *
+   * 与 removeTool 的区别：removeTool 是强制移除（用于明确的清理），
+   * releaseTool 用于组件卸载 —— 只有当没有其他持有者时才下掉工具。
+   */
+  releaseTool(name: string): void {
+    const n = (this.refcount.get(name) ?? 1) - 1;
+    if (n > 0) {
+      this.refcount.set(name, n);
+      return;
+    }
+    this.refcount.delete(name);
+    this.removeTool(name);
   }
 
   /** removeTool 移除一个页面工具，并通知服务端撤销。 */
   removeTool(name: string): void {
     this.specs.delete(name);
     this.handlers.delete(name);
+    this.refcount.delete(name);
     this.client.send({ type: MessageType.ToolUnregister, names: [name] });
   }
 
