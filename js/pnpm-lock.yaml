@@ -45,6 +45,9 @@ importers:
       '@ai-bridge/dom':
         specifier: workspace:*
         version: link:../dom
+      '@ai-bridge/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
     devDependencies:
       '@types/node':
         specifier: ^26.6.11
@@ -62,11 +65,33 @@ importers:
         specifier: ^2.1.0
         version: 2.1.9(@types/node@26.6.11)(jsdom@25.0.1)
 
+  packages/lifecycle:
+    dependencies:
+      '@ai-bridge/core':
+        specifier: workspace:*
+        version: link:../core
+      '@ai-bridge/dom':
+        specifier: workspace:*
+        version: link:../dom
+    devDependencies:
+      jsdom:
+        specifier: ^25.0.0
+        version: 25.0.1
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@26.6.11)(jsdom@25.0.1)
+
   packages/react:
     dependencies:
       '@ai-bridge/core':
         specifier: workspace:*
         version: link:../core
+      '@ai-bridge/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
     devDependencies:
       '@testing-library/react':
         specifier: ^16.0.0
@@ -101,6 +126,9 @@ importers:
       '@ai-bridge/dom':
         specifier: workspace:*
         version: link:../dom
+      '@ai-bridge/lifecycle':
+        specifier: workspace:*
+        version: link:../lifecycle
     devDependencies:
       '@sveltejs/vite-plugin-svelte':
         specifier: ^3.1.0

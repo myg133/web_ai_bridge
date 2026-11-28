@@ -154,3 +154,45 @@ describe('ToolHost 重连自动重注册', () => {
     expect(frames.at(-1).tools.map((t: any) => t.name)).toContain('x.y');
   });
 });
+
+describe('acquireTool', () => {
+  it('每次调用都计一次引用，各自释放互不连坐', () => {
+    const host = new ToolHost({ client: new AiClient({ url: 'ws://x/ws', clientId: 'c1', socketFactory: () => new FakeSocket() }) });
+    const spec = { name: 'x', description: 'd', inputSchema: { type: 'object' } };
+
+    const r1 = host.acquireTool(spec, () => ({ ok: true }));
+    const r2 = host.acquireTool(spec, () => ({ ok: true }));
+    expect(host.registeredToolNames()).toContain('x');
+
+    r1();
+    // 第二个持有者仍在，工具不能消失
+    expect(host.registeredToolNames()).toContain('x');
+
+    r2();
+    expect(host.registeredToolNames()).not.toContain('x');
+  });
+
+  it('撤销函数幂等', () => {
+    const host = new ToolHost({ client: new AiClient({ url: 'ws://x/ws', clientId: 'c1', socketFactory: () => new FakeSocket() }) });
+    const spec = { name: 'y', description: 'd', inputSchema: { type: 'object' } };
+    const r1 = host.acquireTool(spec, () => ({ ok: true }));
+    const r2 = host.acquireTool(spec, () => ({ ok: true }));
+
+    r1();
+    r1(); // 幂等：不能再减一次
+    // 若非幂等，这里引用计数已归零 → 工具被摘，r2 的持有者被连坐
+    expect(host.registeredToolNames()).toContain('y');
+    r2();
+    expect(host.registeredToolNames()).not.toContain('y');
+  });
+
+  it('defineTool 是幂等的（同一持有者重渲染不重复计数）', () => {
+    const host = new ToolHost({ client: new AiClient({ url: 'ws://x/ws', clientId: 'c1', socketFactory: () => new FakeSocket() }) });
+    const spec = { name: 'z', description: 'd', inputSchema: { type: 'object' } };
+    host.defineTool(spec, () => ({ ok: true }));
+    host.defineTool(spec, () => ({ ok: true })); // 重渲染
+    host.releaseTool('z');
+    // 一次 release 就够（引用计数是 1）
+    expect(host.registeredToolNames()).not.toContain('z');
+  });
+});

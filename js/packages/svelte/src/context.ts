@@ -1,155 +1,65 @@
-import { AiClient, ChatClient, ToolHost } from '@ai-bridge/core';
-import type { CredentialType, WebSocketLike, TrustState, TrustLevel } from '@ai-bridge/core';
-import type { MountedAi, MountOptions } from '@ai-bridge/dom';
-import { mountAi } from '@ai-bridge/dom';
+/**
+ * Svelte 适配层。
+ *
+ * 这里**不重复实现**连接逻辑 —— 全部委托给 @ai-bridge/lifecycle。
+ * 本包只做 Svelte 特有的两件事：
+ *   1. 把 handle 的 API 以 Svelte 习惯命名导出
+ *   2. 提供 <AiTool> / <AiChat> 组件
+ */
+import type { AiBridgeHandle } from '@ai-bridge/lifecycle';
+import { createBridge } from '@ai-bridge/lifecycle';
 
-export interface AiBridgeOptions extends Partial<MountOptions> {
-  /** WebSocket 端点。 */
-  wsUrl: string;
-  /** 站点标识。 */
-  site?: string;
-  /** 用户标识（会话隔离用）。不要把 token 塞这里。 */
-  userId?: string;
-  /** 凭证值（bearer token 或 cookie 串）。 */
-  token?: string;
-  credentialType?: CredentialType;
-  credentialHeaders?: Record<string, string>;
-  capabilities?: string[];
-  /** 覆盖 WS 构造（测试用）。 */
-  socketFactory?: (url: string) => WebSocketLike;
-  /** 自定义 clientId（多实例并存时用）。 */
-  clientId?: string;
-  /**
-   * 是否跳过 DOM 能力挂载，默认 false。
-   *
-   * true 时只提供「声明式工具」通道（<AiTool> / defineTool），
-   * 不注入 click/fill 这类原子原语 —— 适合纯业务语义化的项目。
-   */
-  headless?: boolean;
-}
+export type { AiBridgeHandle };
 
 /**
- * AiBridgeHandle 是 Svelte 集成的主入口对象。
+ * AiBridgeOptions 是 Svelte 侧的配置。
  *
- * 与 React 版的差异：Svelte 没有「Provider + context」这种隐式依赖注入，
- * 因此这里返回一个**显式句柄**，由调用方放进 store / rune / 模块单例。
- * 好处是 SSR 友好（不依赖组件树）且易测试。
+ * 与 lifecycle 的 AiBridgeConfig 相同，但 framework 会自动填 'svelte'，
+ * 调用方无需关心。
  */
-export interface AiBridgeHandle {
-  client: AiClient;
-  chat: ChatClient;
-  host: ToolHost;
-  /** dom 能力（形态 B）；headless 为 false 时可用。 */
-  dom: MountedAi | null;
-  /** trustState 当前信任度。 */
-  trust(): TrustState;
-  /** setTrust 用户主动授权（服务端会再收敛到门禁内）。 */
-  setTrust(level: TrustLevel): void;
-  /** onTrust 订阅信任度变化。 */
-  onTrust(fn: (s: TrustState) => void): () => void;
-  /** sync 重新扫描 DOM 并同步工具表。 */
-  sync(): void;
-  /** dispose 断开连接并清理全部工具。 */
+export type AiBridgeOptions = Omit<Parameters<typeof createBridge>[0], 'framework'>;
+
+/**
+ * connect 建立连接，返回框架无关的句柄。
+ *
+ * Svelte 没有 Provider 模式（context 仅限组件树、SSR 不友好），
+ * 因此这里返回显式句柄，由调用方决定放 store / rune / 模块单例。
+ */
+export function connect(opts: AiBridgeOptions): AiBridgeHandle {
+  return createBridge({ ...opts, framework: 'svelte' });
+}
+
+/** AiStore 是 connect + 状态订阅的语法糖。 */
+export interface AiStore {
+  handle: AiBridgeHandle;
+  /** get 取当前状态。 */
+  get(): ReturnType<AiBridgeHandle['state']>;
+  /**
+   * subscribe 订阅状态变化。
+   *
+   * 契约与 Svelte 的 writable 一致：订阅时立即推一次当前值，
+   * 因此 Svelte 4 的 $store 语法与 Svelte 5 的 $state 都能直接消费。
+   */
+  subscribe(fn: (s: ReturnType<AiBridgeHandle['state']>) => void): () => void;
+  setTrust(level: Parameters<AiBridgeHandle['setTrust']>[0]): void;
+  send(text: string): void;
   dispose(): void;
 }
 
-export interface ConnectResult extends AiBridgeHandle {}
-
 /**
- * connect 建立到框架的连接，并可选挂载 DOM 能力。
+ * createAiStore 创建带状态订阅的实例。
  *
- * 典型用法（Svelte 5）：
- *   const ai = $state(connect({ wsUrl, userId, token }))
- *   onDestroy(() => ai.dispose())
- *
- * 注意 connect 是**同步**返回的：连接在后台建立，未连上时工具注册会排队
- * （AiClient 内部有 pending 缓冲）。这与 React 版行为一致。
+ * 状态跟踪本身在 lifecycle 里（框架无关），这里只是把句柄
+ * 摊平成「store + send / setTrust」的便利形状。
  */
-export function connect(opts: AiBridgeOptions): AiBridgeHandle {
-  const {
-    wsUrl,
-    site,
-    userId,
-    token,
-    credentialType = 'bearer',
-    credentialHeaders,
-    capabilities = ['svelte'],
-    socketFactory,
-    clientId,
-    // MountOptions 部分
-    root,
-    maxElements,
-    route,
-    title,
-    epoch,
-    observe,
-    observeDebounceMs,
-    reportSnapshot,
-    headless = false,
-  } = opts;
-
-  const client = new AiClient({
-    url: wsUrl,
-    clientId: clientId ?? `svelte-${Math.random().toString(36).slice(2, 10)}`,
-    ...(site ? { site } : {}),
-    ...(userId ? { userId } : {}),
-    ...(token ? { userToken: token } : {}),
-    ...(credentialHeaders ? { credentialHeaders } : {}),
-    credentialType,
-    capabilities,
-    page: {
-      route: route ?? (typeof location !== 'undefined' ? location.pathname : undefined),
-      title: title ?? (typeof document !== 'undefined' ? document.title : undefined),
-    },
-    ...(socketFactory ? { socketFactory } : {}),
-  });
-
-  const host = new ToolHost({ client });
-  host.start();
-  const chat = new ChatClient({ client });
-
-  let dom: MountedAi | null = null;
-  if (!headless && root !== null) {
-    dom = mountAi({
-      client,
-      host,
-      root: root ?? (typeof document !== 'undefined' ? document.body : undefined),
-      ...(maxElements !== undefined ? { maxElements } : {}),
-      ...(route !== undefined ? { route } : {}),
-      ...(title !== undefined ? { title } : {}),
-      ...(epoch !== undefined ? { epoch } : {}),
-      ...(observe !== undefined ? { observe } : {}),
-      ...(observeDebounceMs !== undefined ? { observeDebounceMs } : {}),
-      ...(reportSnapshot !== undefined ? { reportSnapshot } : {}),
-    });
-  }
-
-  client.connect();
-
+export function createAiStore(opts: AiBridgeOptions): AiStore {
+  const handle = connect(opts);
   return {
-    client,
-    chat,
-    host,
-    dom,
-    trust() {
-      return client.trustState();
-    },
-    setTrust(level) {
-      client.setTrust(level);
-    },
-    onTrust(fn) {
-      return client.onTrustChanged(fn);
-    },
-    sync() {
-      dom?.sync();
-    },
-    dispose() {
-      // 顺序：先注销工具再断开，否则 unregister 帧发不出去，
-      // 服务端会保留幽灵工具（与 React 版踩过同一个坑）。
-      for (const name of host.registeredToolNames()) host.removeTool(name);
-      host.syncTools();
-      dom?.dispose();
-      client.close();
-    },
+    handle,
+    get: () => handle.state(),
+    subscribe: (fn) => handle.subscribe(fn),
+    setTrust: (level) => handle.setTrust(level),
+    send: (text) => handle.chat.send(text),
+    dispose: () => handle.dispose(),
   };
 }

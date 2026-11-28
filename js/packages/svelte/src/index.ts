@@ -1,5 +1,3 @@
-export { connect } from './context';
-export type { AiBridgeOptions, AiBridgeHandle, ConnectResult } from './context';
-export { createAiStore } from './store';
-export type { AiStore } from './store';
+export { connect, createAiStore } from './context';
+export type { AiBridgeHandle, AiBridgeOptions, AiStore } from './context';
 export * from '@ai-bridge/core';

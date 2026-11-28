@@ -22,7 +22,9 @@
   let { ai, name, description, inputSchema, minTrust, annotations, onInvoke }: Props = $props();
 
   // 声明式注册：组件挂载即成为工具，卸载即撤销。
-  ai.host.defineTool(
+  // handle.defineTool 返回幂等的撤销函数，内部走引用计数 ——
+  // 同一工具被多个组件实例声明时，先卸载的不会连坐。
+  const release = ai.defineTool(
     {
       name,
       description,
@@ -46,13 +48,8 @@
       }
     },
   );
-  ai.host.syncTools();
 
-  onDestroy(() => {
-    // 用 releaseTool 而非 removeTool：同名工具可能有多个持有者。
-    ai.host.releaseTool(name);
-    ai.host.syncTools();
-  });
+  onDestroy(() => release());
 </script>
 
 <!-- 该组件不渲染任何东西：它只是把服务端能力挂到组件生命周期上。 -->

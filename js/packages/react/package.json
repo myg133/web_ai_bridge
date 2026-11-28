@@ -10,7 +10,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@ai-bridge/core": "workspace:*"
+    "@ai-bridge/core": "workspace:*",
+    "@ai-bridge/lifecycle": "workspace:*"
   },
   "peerDependencies": {
     "react": ">=18",

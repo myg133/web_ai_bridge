@@ -28,7 +28,14 @@ export class ToolHost {
     this.client = options.client;
   }
 
-  /** defineTool 注册（或覆盖）一个页面工具。 */
+  /**
+   * defineTool 注册（或覆盖）一个页面工具。
+   *
+   * 语义是**幂等**：同一持有者重复调用（组件重渲染）不会重复计数。
+   * 若两个独立持有者要共享同名工具，必须用 acquireTool ——
+   * defineTool 无法区分「同一持有者重调」与「另一个持有者首次注册」，
+   * 会把引用计数始终停在 1，导致先卸载的一方把仍存活的一方连坐摘掉。
+   */
   defineTool(spec: PageToolSpec, handler: ToolHandler): void {
     // 首次注册才累加；重复定义（同一持有者重渲染）不应重复计数。
     if (!this.handlers.has(spec.name)) {
@@ -36,6 +43,28 @@ export class ToolHost {
     }
     this.specs.set(spec.name, spec);
     this.handlers.set(spec.name, handler);
+  }
+
+  /**
+   * acquireTool 注册工具并**每次调用都计一次引用**，返回幂等的撤销函数。
+   *
+   * 这是组件化接入（<AiTool> 等）的正确入口：每个组件实例各持有一份引用，
+   * 卸载时各自 release，最后一个释放才真正摘除工具。
+   *
+   * 与 defineTool 的区别见 defineTool 注释。
+   */
+  acquireTool(spec: PageToolSpec, handler: ToolHandler): () => void {
+    this.refcount.set(spec.name, (this.refcount.get(spec.name) ?? 0) + 1);
+    this.specs.set(spec.name, spec);
+    this.handlers.set(spec.name, handler);
+
+    let released = false;
+    return () => {
+      // 幂等：组件的清理路径可能被触发多次（React 严格模式、Svelte 热更）
+      if (released) return;
+      released = true;
+      this.releaseTool(spec.name);
+    };
   }
 
   /**

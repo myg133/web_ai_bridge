@@ -73,7 +73,7 @@ describe('connect', () => {
     expect(socket.all('trust.set').length).toBe(1);
     // 服务端校正为 assist
     socket.emit({ type: 'trust.changed', trustLevel: 'assist' });
-    expect(ai.trust().level).toBe(2);
+    expect(ai.state().trust.level).toBe(2);
     ai.dispose();
   });
 });

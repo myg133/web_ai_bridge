@@ -1,5 +1,5 @@
-import { AiClient, ChatClient, ToolHost } from '@ai-bridge/core';
-import { mountAi } from '@ai-bridge/dom';
+import type { AiClient, ChatClient } from '@ai-bridge/core';
+import { createBridge } from '@ai-bridge/lifecycle';
 import type { EmbedConfig } from './config';
 import { bindChat, createWidget, dlog, setLogReporter } from './widget';
 import type { Widget } from './widget';
@@ -47,33 +47,29 @@ export function createEmbed(opts: CreateEmbedOptions): EmbedHandle {
   const win = opts.win ?? window;
   const config = { ...opts.config };
 
-  // 1) WS 连接。clientId 由服务端在首次 page.ready 时回填，这里给个临时值。
-  const client = new AiClient({
-    url: config.wsUrl,
+  // 连接 + 工具注册 + dispose 顺序全部在 @ai-bridge/lifecycle 里，
+  // 本文件只负责浮层 UI 与信任度渲染（曾经这里是第三份重复实现）。
+  const bridge = createBridge({
+    wsUrl: config.wsUrl,
+    framework: 'embed',
     clientId: `embed-${Math.random().toString(36).slice(2, 10)}`,
-    userId: config.userId,
-    userToken: config.token,
-    credentialType: config.credentialType,
-    credentialHeaders: config.headers,
-    site: config.site,
+    ...(config.userId ? { userId: config.userId } : {}),
+    ...(config.token ? { token: config.token } : {}),
+    ...(config.credentialType ? { credentialType: config.credentialType } : {}),
+    ...(config.headers ? { credentialHeaders: config.headers } : {}),
+    ...(config.site ? { site: config.site } : {}),
     ...(config.trust ? { trustLevel: config.trust as 1 | 2 | 3 } : {}),
     capabilities: ['dom', 'chat'],
-    page: {
-      route: win.location?.pathname,
-      title: doc.title,
-      url: win.location?.href,
-      origin: win.location?.origin,
-    },
+    route: win.location?.pathname,
+    title: doc.title,
+    ...(win.location?.href ? { pageUrl: win.location.href } : {}),
+    ...(win.location?.origin ? { pageOrigin: win.location.origin } : {}),
+    dom: { root: doc.body },
     ...(opts.socketFactory ? { socketFactory: opts.socketFactory } : {}),
   });
 
-  // 2) DOM 能力：复用形态 B 的 mountAi
-  const host = new ToolHost({ client });
-  host.start();
-  const mounted = mountAi({ client, host, root: doc.body });
-
-  // 3) 对话能力
-  const chat = new ChatClient({ client });
+  const client = bridge.client;
+  const chat = bridge.chat;
 
   // 4) 浮层
   let widget: Widget | null = null;
@@ -148,16 +144,11 @@ export function createEmbed(opts: CreateEmbedOptions): EmbedHandle {
   setLogReporter((m, d) => client.reportLog(m, d));
 
   dlog('连接中', { url: config.wsUrl, trust: config.trust });
-  client.connect();
-  mounted.sync();
+  bridge.sync();
 
   return {
     connect(next) {
-      if (next.token !== undefined) client.setUserToken(next.token);
-      if (next.userId !== undefined) client.setUserId(next.userId);
-      if (next.credentialType) client.setCredentialType(next.credentialType);
-      // 凭证变化需要重连才能生效（page.hello 携带 token）
-      client.reconnect();
+      bridge.connect(next);
     },
     open: () => widget?.open(),
     close: () => widget?.close(),
@@ -169,8 +160,7 @@ export function createEmbed(opts: CreateEmbedOptions): EmbedHandle {
     },
     destroy() {
       unbind?.();
-      mounted.dispose();
-      client.close();
+      bridge.dispose();
       widget?.destroy();
     },
     client,

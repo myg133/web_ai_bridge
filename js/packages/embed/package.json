@@ -12,7 +12,8 @@
   },
   "dependencies": {
     "@ai-bridge/core": "workspace:*",
-    "@ai-bridge/dom": "workspace:*"
+    "@ai-bridge/dom": "workspace:*",
+    "@ai-bridge/lifecycle": "workspace:*"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",

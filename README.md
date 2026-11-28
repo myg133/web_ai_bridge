@@ -17,6 +17,7 @@ go/            Go 服务端与 Agent SDK
   examples/    可运行示例
 js/            浏览器 SDK（TypeScript）
   packages/core/   协议类型 + WS 客户端 + ToolHost + ChatClient
+  packages/lifecycle/ 框架无关的桥接层（连接/工具/dispose，所有适配包的基础）
   packages/dom/    DOM 扫描与原子原语（形态 B）
   packages/embed/  embed.js / host-bridge.js（形态 C，esbuild 构建）
   packages/react/  <AiTool> / <AiBridgeProvider> / <AiChatPanel>（形态 A）
