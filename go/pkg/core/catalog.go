@@ -53,6 +53,15 @@ func (c *Catalog) Expose(sess *ConversationSession) []ExposedTool {
 	serverNames := make(map[string]bool)
 	for _, s := range c.reg.ServerTools() {
 		serverNames[s.Name] = true
+		// 信任度不足的服务端工具同样不暴露。
+		//
+		// 这里曾经漏过：页面工具有过滤，服务端工具没有 ——
+		// 结果 guide 档的会话能看到并调用 act 级的后端写操作。
+		// 服务端工具比页面工具更危险（可能直接改数据库），
+		// 过滤绝不能只做在页面侧。
+		if !sess.TrustLevel.Allows(s.EffectiveMinTrust()) {
+			continue
+		}
 		out = append(out, ExposedTool{
 			Spec:        s,
 			ToolName:    s.Name,

@@ -1,6 +1,9 @@
 package core
 
-import "testing"
+import (
+	"sort"
+	"testing"
+)
 
 type fakePages struct {
 	pages  map[string][]string
@@ -100,4 +103,57 @@ func TestExposeNilSession(t *testing.T) {
 	if got := c.Expose(nil); got != nil {
 		t.Fatalf("expected nil, got %+v", got)
 	}
+}
+
+// TestServerToolsRespectTrust 断言服务端工具同样受信任度过滤。
+//
+// 历史缺陷：页面工具在 Catalog 里有过滤，服务端工具没有 ——
+// 结果 guide 档的会话能看到并调用 act 级的后端写操作。
+// 服务端工具比页面工具更危险（可能直接改数据库），
+// 过滤绝不能只做在页面侧。
+func TestServerToolsRespectTrust(t *testing.T) {
+	reg := NewRegistry()
+	for _, spec := range []*ToolSpec{
+		{Name: "reader", Description: "只读", Scope: ScopeServer, MinTrust: TrustGuide},
+		{Name: "writer", Description: "写入", Scope: ScopeServer, MinTrust: TrustAct},
+		{Name: "inferred", Description: "无声明", Scope: ScopeServer}, // 推断为 act
+	} {
+		if err := reg.RegisterServerTool(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	cat := NewCatalog(reg, &fakePages{})
+
+	cases := []struct {
+		trust TrustLevel
+		want  []string
+	}{
+		{TrustGuide, []string{"reader"}},
+		{TrustAssist, []string{"reader"}},
+		{TrustAct, []string{"inferred", "reader", "writer"}},
+	}
+	for _, c := range cases {
+		sess := &ConversationSession{ID: "s1", TrustLevel: c.trust}
+		got := []string{}
+		for _, et := range cat.Expose(sess) {
+			got = append(got, et.ToolName)
+		}
+		sort.Strings(got)
+		if !sameStrings(got, c.want) {
+			t.Errorf("trust=%v exposed = %v, want %v", c.trust, got, c.want)
+		}
+	}
+}
+
+func sameStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }

@@ -253,3 +253,49 @@ func TestDisableBuiltinToolsRejectsBadJSON(t *testing.T) {
 		t.Fatal("expected error for invalid settings.json")
 	}
 }
+
+// TestProxyArgsIncludeUpstreamRoutes 断言后端上游被写进 mcp-proxy 参数。
+//
+// 场景：agent 只配置一个 stdio MCP Server，由 sidecar 把
+// 「框架 + 后端业务系统」平铺成一份工具表。
+func TestProxyArgsIncludeUpstreamRoutes(t *testing.T) {
+	args := proxyArgs(Options{
+		SessionID:   "s1",
+		UpstreamURL: "http://fw/mcp/s1",
+		UpstreamRoutes: []RouteConfig{
+			{Name: "erp", URL: "http://erp/mcp", Prefix: "erp"},
+			{Name: "crm", URL: "http://crm/mcp"}, // 无 prefix → 用 name
+			{Name: "broken"},                     // 无 url → 跳过
+		},
+	})
+
+	joined := strings.Join(args, " ")
+	for _, want := range []string{
+		"--upstream http://fw/mcp/s1",
+		"--route name=erp,url=http://erp/mcp,prefix=erp",
+		"--route name=crm,url=http://crm/mcp,prefix=crm",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("args = %v, missing %q", args, want)
+		}
+	}
+	if strings.Contains(joined, "broken") {
+		t.Fatalf("route without url must be skipped: %v", args)
+	}
+}
+
+// TestProxyArgsSingleUpstreamUnchanged 断言没有后端上游时参数保持原样。
+//
+// 向后兼容：既有部署升级后行为不应改变。
+func TestProxyArgsSingleUpstreamUnchanged(t *testing.T) {
+	args := proxyArgs(Options{SessionID: "s1", UpstreamURL: "http://fw/mcp/s1"})
+	want := []string{"mcp-proxy", "--session", "s1", "--upstream", "http://fw/mcp/s1"}
+	if len(args) != len(want) {
+		t.Fatalf("args = %v, want %v", args, want)
+	}
+	for i := range want {
+		if args[i] != want[i] {
+			t.Fatalf("args = %v, want %v", args, want)
+		}
+	}
+}

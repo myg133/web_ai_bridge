@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"github.com/aibridge/ai-bridge/go/pkg/server"
+	"github.com/aibridge/ai-bridge/go/pkg/upstream"
 )
 
 // splitNonEmpty 把逗号分隔的列表切成非空项。
@@ -71,6 +73,22 @@ func main() {
 	if v := os.Getenv("AI_BRIDGE_MAX_TRUST"); v != "" {
 		if lvl, err := core.ParseTrustLevel(v); err == nil && lvl != 0 {
 			cfg.MaxTrustLevel = lvl
+		}
+	}
+
+	// 上游 MCP 端点（后端业务系统）：JSON 数组
+	//   AI_BRIDGE_UPSTREAM_MCP='[{"name":"erp","url":"http://erp/mcp","prefix":"erp","trustCap":3}]'
+	if v := os.Getenv("AI_BRIDGE_UPSTREAM_MCP"); v != "" {
+		var specs []upstream.Spec
+		if err := json.Unmarshal([]byte(v), &specs); err != nil {
+			log.Error("parse AI_BRIDGE_UPSTREAM_MCP failed", "err", err)
+		} else {
+			cfg.UpstreamMCP = specs
+			names := make([]string, 0, len(specs))
+			for _, s := range specs {
+				names = append(names, s.Name)
+			}
+			log.Info("upstream mcp configured", "count", len(specs), "names", names)
 		}
 	}
 

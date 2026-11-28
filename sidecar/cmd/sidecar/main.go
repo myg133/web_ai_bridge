@@ -23,6 +23,7 @@ import (
 
 	pb "github.com/aibridge/ai-bridge/sidecar/gen/agentmanagerv1"
 	"github.com/aibridge/ai-bridge/sidecar/internal/admin"
+	"github.com/aibridge/ai-bridge/sidecar/internal/agentcfg"
 	"github.com/aibridge/ai-bridge/sidecar/internal/callserver"
 	"github.com/aibridge/ai-bridge/sidecar/internal/config"
 	"github.com/aibridge/ai-bridge/sidecar/internal/engine"
@@ -142,6 +143,7 @@ func main() {
 		TemplateAgentDir: cfg.Server.TemplateAgentDir,
 		SidecarBinary:    sidecarBin,
 		FrameworkMCPBase: cfg.Server.FrameworkMCPBase,
+		UpstreamRoutes:   toRouteConfigs(cfg.Server.UpstreamRoutes),
 	})
 
 	// 启动自检：清理上次异常退出遗留的孤儿 agent 进程。
@@ -243,4 +245,16 @@ func reapOrphans(log *slog.Logger, workRoot string) {
 			log.Error("failed to reap orphan", "pid", o.PID, "err", err)
 		}
 	}
+}
+
+// toRouteConfigs 把配置里的上游路由转成 agentcfg 的结构。
+func toRouteConfigs(in []config.UpstreamRoute) []agentcfg.RouteConfig {
+	out := make([]agentcfg.RouteConfig, 0, len(in))
+	for _, r := range in {
+		if r.URL == "" {
+			continue
+		}
+		out = append(out, agentcfg.RouteConfig{Name: r.Name, URL: r.URL, Prefix: r.Prefix})
+	}
+	return out
 }

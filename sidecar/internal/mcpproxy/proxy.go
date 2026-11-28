@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -33,13 +34,22 @@ const (
 // Config 是代理的配置。
 type Config struct {
 	// UpstreamURL 是框架的 MCP 端点，如 http://framework/mcp/<sessionId>。
+	//
+	// 单上游模式下用它；多上游模式（Router）用 Routes。
 	UpstreamURL string
+	// Routes 是多上游配置。非空时启用 Router，UpstreamURL 被忽略。
+	//
+	// 为什么要多上游：后端业务系统的 MCP 工具必须和页面工具一起
+	// 出现在 agent 的同一份工具表里，且经框架统一校验信任度。
+	Routes []Route
 	// Stdout 是写 JSON-RPC 响应的地方（通常是 os.Stdout）。
 	Stdout io.Writer
 	// HTTPClient 可选，默认 60s 超时。
 	HTTPClient *http.Client
 	// MaxLineBytes 是单行上限，默认 8 MiB。
 	MaxLineBytes int
+	// Log 是可选日志（默认丢弃）。
+	Log *slog.Logger
 }
 
 // Proxy 是 stdio ⇄ HTTP 的 MCP 转发器。

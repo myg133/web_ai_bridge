@@ -18,6 +18,17 @@ server:
   framework_mcp_base: "http://localhost:8080"          # 框架 MCP 根地址
   # sidecar_binary: "/usr/local/bin/sidecar"  # 省略时用 os.Executable()
 
+  # --- 后端业务系统的 MCP 端点（可选）---
+  # 它们与框架一起被 mcp-proxy 平铺成一份工具表，后端工具加前缀
+  #（如 erp.create_order）。对 agent 仍是一个 stdio 端点。
+  #
+  # 为什么经由 sidecar 而不是让 agent 直连：直连会绕过框架的信任度门禁。
+  # 详见 docs/guides/guide-backend-mcp.md
+  # upstream_routes:
+  #   - name: erp
+  #     url: "http://erp.internal/mcp"
+  #     prefix: "erp"
+
 limits:
   max_concurrent_total: 20
   max_concurrent_per_engine: 10

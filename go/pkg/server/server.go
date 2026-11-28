@@ -2,12 +2,14 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
+	"github.com/aibridge/ai-bridge/go/pkg/upstream"
 )
 
 // Config 是 Server 的配置。
@@ -44,6 +46,13 @@ type Config struct {
 	// Assets 是 embed 形态（M4）的前端构建产物。
 	// 为空时不提供 /embed.js，接入方会收到 404 而不是空响应。
 	Assets Assets
+
+	// UpstreamMCP 是外部 MCP 端点（后端业务系统）。
+	//
+	// 框架启动时拉取它们的 tools/list，按前缀注册成服务端工具，
+	// 调用时转发回去。这样后端工具同样受信任度门禁约束 ——
+	// 若让 agent 直连上游，order.create 就能绕过用户授权。
+	UpstreamMCP []upstream.Spec
 }
 
 // Server 组装所有 IO 组件。
@@ -98,12 +107,34 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 	}
 	srv.serveAssets(mux)
 
+	// 上游工具重同步：POST /admin/upstream/resync
+	//
+	// 上游工具表变化时（后端发布新工具）由运维或定时任务触发。
+	// 不做自动轮询：多一个后台循环就多一类故障源，且工具表变化不频繁。
+	if len(cfg.UpstreamMCP) > 0 {
+		mux.HandleFunc("/admin/upstream/resync", func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost {
+				http.Error(w, "POST required", http.StatusMethodNotAllowed)
+				return
+			}
+			counts := upstream.Sync(r.Context(), srv.log, srv.registry, cfg.UpstreamMCP)
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"synced": counts})
+		})
+	}
+
 	// 指标端点：JSON 格式，宿主可抓取或转 Prometheus。
 	// 不包含任何凭证或 PII。
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(srv.hub.Metrics().Snapshot())
 	})
+
+	// 上游工具注册：同步拉取。失败不阻止启动 ——
+	// 后端服务暂时不可用不应该让框架整体起不来，只是没有那些工具。
+	if len(cfg.UpstreamMCP) > 0 {
+		upstream.Sync(context.Background(), log, reg, cfg.UpstreamMCP)
+	}
 
 	return srv
 }

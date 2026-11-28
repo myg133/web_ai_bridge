@@ -1,6 +1,7 @@
 package core
 
 import (
+	"strings"
 	"sync"
 	"time"
 )
@@ -189,4 +190,25 @@ func sortByName(specs []*ToolSpec) {
 			specs[j], specs[j-1] = specs[j-1], specs[j]
 		}
 	}
+}
+
+// RemoveServerToolsWithPrefix 移除某个前缀下的全部服务端工具，返回被移除的名字。
+//
+// 用于上游 MCP 重同步：上游删掉的工具不能继续留在模型手里。
+// 用前缀而非逐个名字，是因为「先删再拉」的过程中我们无从知道旧工具全名。
+func (r *Registry) RemoveServerToolsWithPrefix(prefix string) []string {
+	if prefix == "" {
+		return nil
+	}
+	p := prefix + "."
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var removed []string
+	for name := range r.server {
+		if strings.HasPrefix(name, p) {
+			delete(r.server, name)
+			removed = append(removed, name)
+		}
+	}
+	return removed
 }

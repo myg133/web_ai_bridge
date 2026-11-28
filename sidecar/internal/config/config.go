@@ -62,6 +62,19 @@ type ServerConfig struct {
 	// SidecarBinary 是 sidecar 自身可执行文件路径（写进 agent 的 mcp.json）。
 	// 省略时尝试 os.Executable()。
 	SidecarBinary string `yaml:"sidecar_binary"`
+
+	// UpstreamRoutes 是后端业务系统的 MCP 端点。
+	//
+	// 它们与框架一起被 mcp-proxy 平铺成一份工具表，后端工具加前缀。
+	// 对 agent 仍是一个 stdio 端点。
+	UpstreamRoutes []UpstreamRoute `yaml:"upstream_routes"`
+}
+
+// UpstreamRoute 描述一个后端 MCP 端点。
+type UpstreamRoute struct {
+	Name   string `yaml:"name"`
+	URL    string `yaml:"url"`
+	Prefix string `yaml:"prefix"`
 }
 
 // LimitsConfig 是并发与时长约束。

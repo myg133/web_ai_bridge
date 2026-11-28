@@ -33,6 +33,7 @@ type Server struct {
 	templateAgentDir string
 	sidecarBinary    string
 	frameworkMCPBase string
+	upstreamRoutes   []agentcfg.RouteConfig
 
 	requests atomic.Int64
 }
@@ -50,6 +51,9 @@ type Options struct {
 	TemplateAgentDir string
 	SidecarBinary    string
 	FrameworkMCPBase string
+	// UpstreamRoutes 是后端业务系统的 MCP 端点（可选）。
+	// 它们与框架一起被平铺成一份工具表，后端工具加前缀。
+	UpstreamRoutes []agentcfg.RouteConfig
 }
 
 // New 创建 Server。
@@ -63,6 +67,7 @@ func New(opts Options) *Server {
 		templateAgentDir: opts.TemplateAgentDir,
 		sidecarBinary:    opts.SidecarBinary,
 		frameworkMCPBase: opts.FrameworkMCPBase,
+		upstreamRoutes:   opts.UpstreamRoutes,
 	}
 }
 
@@ -157,6 +162,7 @@ func (s *Server) handleTurn(w http.ResponseWriter, r *http.Request) {
 			TemplateAgentDir: s.templateAgentDir,
 			SidecarBinary:    s.sidecarBinary,
 			UpstreamURL:      upstream,
+			UpstreamRoutes:   s.upstreamRoutes,
 		})
 		if err != nil {
 			s.log.Error("prepare agent config failed", "err", err, "session", req.SessionID)

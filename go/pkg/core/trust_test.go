@@ -181,8 +181,12 @@ func TestExecutorTrustAppliesToServerToolsToo(t *testing.T) {
 	if res.OK {
 		t.Fatal("server tool above trust must be rejected")
 	}
-	if res.Error.Code != ErrTrustInsufficient {
-		t.Fatalf("code = %q", res.Error.Code)
+	// 期望 INVALID_TOOL 而非 TRUST_INSUFFICIENT：
+	// 信任度不足的工具在 Catalog 里就不可见（模型看不到也调不到），
+	// 因此到达 Executor 时已是"未知工具"。
+	// 只靠 Executor 拦截会让模型反复重试，浪费回合。
+	if res.Error.Code != ErrInvalidTool {
+		t.Fatalf("code = %q, want INVALID_TOOL", res.Error.Code)
 	}
 	if called {
 		t.Fatal("handler must NOT run when trust is insufficient")

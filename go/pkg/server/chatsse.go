@@ -1,16 +1,18 @@
 package server
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
 )
+
+// errDone 是内部哨兵：读到终态事件后停止扫描（不是真实错误）。
+var errDone = errors.New("chat: terminal event received")
 
 // RemoteChatHandler 把回合转发给独立的 Agent 应用（HTTP POST + SSE 响应）。
 //
@@ -67,35 +69,27 @@ func (h *RemoteChatHandler) Handle(ctx context.Context, turn core.Turn) (<-chan 
 		defer close(out)
 		defer resp.Body.Close()
 
-		scanner := bufio.NewScanner(resp.Body)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-
-		for scanner.Scan() {
-			line := scanner.Text()
-			if !strings.HasPrefix(line, "data:") {
-				continue
-			}
-			payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
-			if payload == "" {
-				continue
-			}
+		// 与上游 MCP 共用同一个 SSE 解析器（core.ReadSSE），
+		// 避免两边对空行/注释行的容忍度出现漂移。
+		_ = core.ReadSSE(resp.Body, func(payload []byte) error {
 			var ev core.ChatEvent
-			if err := json.Unmarshal([]byte(payload), &ev); err != nil {
+			if err := json.Unmarshal(payload, &ev); err != nil {
 				select {
 				case out <- core.ChatEvent{Type: core.ChatEventError, Message: "bad event from agent: " + err.Error()}:
 				case <-ctx.Done():
 				}
-				return
+				return err
 			}
 			select {
 			case out <- ev:
 			case <-ctx.Done():
-				return
+				return context.Canceled
 			}
 			if ev.Type == core.ChatEventDone || ev.Type == core.ChatEventError {
-				return
+				return errDone
 			}
-		}
+			return nil
+		})
 	}()
 	return out, nil
 }

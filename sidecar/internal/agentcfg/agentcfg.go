@@ -34,6 +34,18 @@ type Options struct {
 	SidecarBinary string
 	// UpstreamURL 是框架的 MCP 端点。
 	UpstreamURL string
+	// UpstreamRoutes 是后端业务系统的 MCP 端点（可选）。
+	//
+	// 它们与框架一起被 sidecar 的 mcp-proxy 平铺成一份工具表，
+	// 后端工具加前缀（如 erp.create_order）。对 agent 仍是一个 stdio 端点。
+	UpstreamRoutes []RouteConfig
+}
+
+// RouteConfig 描述一个后端 MCP 端点。
+type RouteConfig struct {
+	Name   string `json:"name"`
+	URL    string `json:"url"`
+	Prefix string `json:"prefix"`
 }
 
 // requiredTemplateFiles 是模板中必须存在的文件。
@@ -147,12 +159,8 @@ func writeMCPConfig(agentDir string, opts Options) error {
 	cfg := mcpConfigFile{
 		MCPServers: map[string]mcpServerEntry{
 			mcpServerName: {
-				Command: opts.SidecarBinary,
-				Args: []string{
-					"mcp-proxy",
-					"--session", opts.SessionID,
-					"--upstream", opts.UpstreamURL,
-				},
+				Command:  opts.SidecarBinary,
+				Args:     proxyArgs(opts),
 				Exposure: "direct",
 				// 说明要具体到「这是一个活着的网页」，否则 coding agent 会
 				// 跑去翻本地文件系统找「页面」。
@@ -202,4 +210,24 @@ func disableBuiltinTools(agentDir string) error {
 		return fmt.Errorf("agentcfg: write settings.json: %w", err)
 	}
 	return nil
+}
+
+// proxyArgs 组装 mcp-proxy 的启动参数。
+//
+// 单上游（只有框架）时保持原样；有后端上游时追加 --route，
+// 让 sidecar 把两边工具平铺成一份表。
+func proxyArgs(opts Options) []string {
+	args := []string{"mcp-proxy", "--session", opts.SessionID, "--upstream", opts.UpstreamURL}
+	for _, rt := range opts.UpstreamRoutes {
+		if rt.URL == "" {
+			continue
+		}
+		prefix := rt.Prefix
+		if prefix == "" {
+			prefix = rt.Name
+		}
+		args = append(args, "--route",
+			"name="+rt.Name+",url="+rt.URL+",prefix="+prefix)
+	}
+	return args
 }
