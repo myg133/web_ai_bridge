@@ -36,3 +36,6 @@ demo/live/.run/
 !demo/live/agent-template/auth.json
 .env
 .env.local
+
+# 本地调研用仓库（不提交）
+.local/
