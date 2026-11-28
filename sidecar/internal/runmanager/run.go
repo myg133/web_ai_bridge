@@ -44,6 +44,22 @@ type Run struct {
 	cancel context.CancelFunc
 	// lastStderr 保留最后一行 stderr（诊断用）。
 	lastStderr string
+	// done 在 execute 返回后收到信号。
+	//
+	// 为什么需要：Kill() 只是「请求终止」，进程还要经历 killGrace 宽限
+	// 才真正退出。sidecar 收到 SIGTERM 时必须等进程真的死了才能退出，
+	// 否则转交给我们负责的 agent 进程会变成孤儿，继续烧 token。
+	done chan struct{}
+}
+
+// waitDone 等待 execute 真正返回，最多等 timeout。返回是否等到。
+func (r *Run) waitDone(timeout time.Duration) bool {
+	select {
+	case <-r.done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // setCancel 记录取消函数，使 KillRun 可以终止该 run。
@@ -116,6 +132,10 @@ type runConfig struct {
 //   - 恰好产生一个终态事件（Done 或 Error），除非下游已关闭
 func (r *Run) execute(ctx context.Context, cfg runConfig, out chan<- core.ChatEvent) {
 	defer close(out)
+	defer close(r.done)
+	// 进程已退出：清掉孤儿记录，下次启动不会误判。
+	// 放在 defer 链最内层，保证在 close(done) 之前执行。
+	defer func() { clearOrphanRecord(cfg.workDir) }()
 
 	terminalSent := false
 	send := func(ev core.ChatEvent) {
@@ -170,6 +190,10 @@ func (r *Run) execute(ctx context.Context, cfg runConfig, out chan<- core.ChatEv
 	r.pid = cmd.Process.Pid
 	r.mu.Unlock()
 	r.setState(StateRunning)
+
+	// 记录 PID 到工作目录：sidecar 若被 SIGKILL，下次启动可据此清理孤儿。
+	// 失败不致命（只影响崩溃自检）。
+	_ = writeOrphanRecord(cfg.workDir, r.ID, r.SessionID, r.EngineName, r.pid)
 
 	stderrDone := make(chan string, 1)
 	go drainStderr(stderr, stderrDone)

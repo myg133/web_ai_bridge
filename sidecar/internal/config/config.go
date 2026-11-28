@@ -18,6 +18,9 @@ const (
 	defaultKillGrace  = 2 * time.Second
 	defaultConcurrent = 20
 	defaultPerEngine  = 10
+	// defaultRetention 是会话工作目录的保留时长（7 天）。
+	// 默认保留是为了让「刷新页面回到同一会话」在合理时间窗内仍可用。
+	defaultRetention = 7 * 24 * time.Hour
 )
 
 // Config 是 sidecar 的完整配置。
@@ -35,6 +38,17 @@ type ServerConfig struct {
 
 	// WorkRoot 是每会话工作目录的根（放置 agent 配置）。
 	WorkRoot string `yaml:"work_root"`
+
+	// SessionRetentionHours 是每会话工作目录的保留时长（小时）。
+	//
+	// 为什么需要：每会话目录里既有 agent 的配置，也有 agent 自己的会话历史。
+	// 不清理会无限增长（实测每个会话约几十 KB，长期运行会撑爆磁盘）。
+	// 保留期内的目录不删 —— 用户刷新页面仍应能回到同一会话。
+	// <= 0 表示永不清理。
+	SessionRetentionHours int `yaml:"session_retention_hours"`
+
+	// SessionRetention 是 SessionRetentionHours 的派生值。
+	SessionRetention time.Duration `yaml:"-"`
 
 	// TemplateAgentDir 是「凭证 + 模型配置」模板目录。
 	// 为每个会话从中复制一份到隔离目录，再写入 mcp.json。
@@ -100,6 +114,13 @@ func (c *Config) applyDefaults() {
 	if c.Server.WorkRoot == "" {
 		c.Server.WorkRoot = filepath.Join(os.TempDir(), "ai-bridge-sidecar")
 	}
+	if c.Server.SessionRetentionHours > 0 {
+		c.Server.SessionRetention = time.Duration(c.Server.SessionRetentionHours) * time.Hour
+	} else if c.Server.SessionRetentionHours == 0 {
+		// 未配置：用默认保留期
+		c.Server.SessionRetention = defaultRetention
+	}
+	// 负数表示显式禁用清理
 	if c.Limits.TurnTimeoutSec <= 0 {
 		c.Limits.TurnTimeout = defaultTimeout
 	} else {

@@ -111,6 +111,7 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (<-chan core.Chat
 		StartedAt:  time.Now(),
 		parser:     eng.Parser(),
 		state:      StateSpawning,
+		done:       make(chan struct{}),
 	}
 
 	m.mu.Lock()
@@ -119,6 +120,14 @@ func (m *Manager) Start(ctx context.Context, req StartRequest) (<-chan core.Chat
 
 	out := make(chan core.ChatEvent, 64)
 	go func() {
+		// 双层 recover：run.execute 内部已有，但这里的 defer m.finish
+		// 一旦 panic 会让 m.total / byEngine 永久泄漏 ——
+		// 表现为并发配额越来越少，最终拒绝所有请求。
+		defer func() {
+			if rec := recover(); rec != nil {
+				m.log.Error("panicked in run goroutine", "run", run.ID, "panic", rec)
+			}
+		}()
 		defer m.finish(run)
 		run.execute(ctx, runConfig{
 			argv:       argv,
@@ -220,6 +229,40 @@ func (m *Manager) KillRun(runID string) (bool, string) {
 	return true, "killed"
 }
 
+// KillAll 终止全部 run 并等待它们真正退出，返回未能回收的数量。
+//
+// 用于 sidecar 自身退出：必须先杀干净再退出，否则 agent 进程会成为孤儿
+// 继续运行（白烧 token），且工作目录不会释放。
+//
+// 等待上限是 grace + 余量：killProcessGroup 内部已按 killGrace 宽限，
+// 这里只多等一点，避免进程在宽限期结束前被判定为「没回收」。
+func (m *Manager) KillAll(grace time.Duration) int {
+	m.mu.Lock()
+	runs := make([]*Run, 0, len(m.runs))
+	for _, r := range m.runs {
+		runs = append(runs, r)
+	}
+	m.mu.Unlock()
+
+	for _, r := range runs {
+		r.Kill()
+	}
+
+	leaked := 0
+	// 每轮按剩余预算等待，总预算 grace；超时仍未退出的计入 leaked。
+	deadline := time.Now().Add(grace)
+	for _, r := range runs {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			remaining = 0
+		}
+		if !r.waitDone(remaining) {
+			leaked++
+		}
+	}
+	return leaked
+}
+
 // Limits 返回当前限制（管理面回显用）。
 func (m *Manager) CurrentLimits() Limits {
 	m.mu.Lock()
@@ -283,6 +326,19 @@ func (m *Manager) RunsForSession(sessionID string) []RunSnapshot {
 		if r.SessionID == sessionID {
 			out = append(out, r)
 		}
+	}
+	return out
+}
+
+// ActiveSessions 返回当前有活动 run 的会话 id 集合。
+//
+// 供目录清理判断「这个会话正在用，不能删」。
+func (m *Manager) ActiveSessions() map[string]bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]bool, len(m.runs))
+	for _, r := range m.runs {
+		out[r.SessionID] = true
 	}
 	return out
 }

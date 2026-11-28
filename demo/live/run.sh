@@ -91,6 +91,7 @@ server:
   admin_token_env: SIDECAR_ADMIN_TOKEN
 
   work_root: "$WORK_W/sessions"
+  session_retention_hours: 168
   template_agent_dir: "$HERE_W/agent-template"
   framework_mcp_base: "http://$FRAMEWORK_ADDR"
   sidecar_binary: "$BIN_W/sidecar$EXE"

@@ -144,6 +144,13 @@ func main() {
 		FrameworkMCPBase: cfg.Server.FrameworkMCPBase,
 	})
 
+	// 启动自检：清理上次异常退出遗留的孤儿 agent 进程。
+	//
+	// sidecar 若被 SIGKILL / OOM / 断电，shutdown 逻辑不会执行，
+	// 它拉起的 agent 会继续跑（白烧 token）。run 目录里的 run.json
+	// 记录了 PID，这里据此判断并杀掉。
+	reapOrphans(log, cfg.Server.WorkRoot)
+
 	httpSrv := &http.Server{
 		Addr:              cfg.Server.CallAddr,
 		Handler:           srv.Handler(),
@@ -159,14 +166,81 @@ func main() {
 		}
 	}()
 
+	// 会话目录清理：启动时一次，之后每小时一次。
+	// 不清理会无限增长（每会话几十 KB，长期运行撑爆磁盘）。
+	prune := func() {
+		res := runmanager.PruneSessions(cfg.Server.WorkRoot, cfg.Server.SessionRetention,
+			time.Now(), mgr.ActiveSessions)
+		if res.Removed > 0 || res.Failed > 0 {
+			log.Info("session dirs pruned",
+				"removed", res.Removed, "failed", res.Failed,
+				"skippedActive", res.SkippedActive, "skippedOrphan", res.SkippedOrphan)
+		}
+	}
+	prune()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	pruneTicker := time.NewTicker(time.Hour)
+	defer pruneTicker.Stop()
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pruneTicker.C:
+				prune()
+			}
+		}
+	}()
+
 	<-ctx.Done()
 
 	log.Info("shutting down", "activeRuns", mgr.ActiveCount())
+
+	// 顺序：先杀 run，再关服务。
+	// 反过来的话，HTTP 已停但 agent 进程还在跑 —— 客户端收不到终态事件，
+	// 且 sidecar 退出后这些进程成为孤儿继续烧 token。
+	//
+	// 预算 = killGrace + 3s：killProcessGroup 内部按 killGrace 宽限，
+	// 这里多给一点余量等它真正退出。
+	if leaked := mgr.KillAll(cfg.Limits.KillGrace + 3*time.Second); leaked > 0 {
+		log.Warn("some agent processes did not exit in time", "leaked", leaked)
+	}
+
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
 	grpcSrv.GracefulStop()
 	log.Info("stopped")
+}
+
+// reapOrphans 清理上次异常退出遗留的 agent 进程。
+//
+// 只杀**确认仍存活**的 PID：已退出的进程无需处理，
+// 而 PID 可能已被系统复用 —— 因此额外校验存活即可，不做更激进的推断。
+//
+// 不删除工作目录：其中可能有需保留的会话状态（agent 自己的会话文件）。
+// 目录清理是另一条独立的生命周期策略（P2）。
+func reapOrphans(log *slog.Logger, workRoot string) {
+	if workRoot == "" {
+		return
+	}
+	orphans := runmanager.ScanOrphans(workRoot, runmanager.ProcessAlive)
+	if len(orphans) == 0 {
+		return
+	}
+	for _, o := range orphans {
+		if !o.Alive {
+			log.Info("stale run record found (process already gone)",
+				"run", o.RunID, "session", o.SessionID, "pid", o.PID)
+			continue
+		}
+		log.Warn("reaping orphan agent process from previous crash",
+			"run", o.RunID, "session", o.SessionID, "pid", o.PID, "engine", o.Engine)
+		if err := runmanager.KillPID(o.PID); err != nil {
+			log.Error("failed to reap orphan", "pid", o.PID, "err", err)
+		}
+	}
 }

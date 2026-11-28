@@ -11,6 +11,9 @@ server:
   # --- M6.3：MCP 集成（每会话 agent 配置）---
   # 三者齐全才启用；缺项时 agent 仍能对话，但看不到页面工具。
   work_root: "/var/lib/ai-bridge-sidecar"   # 每会话工作目录的根
+  # 会话目录保留时长（小时），默认 168（7 天）。<=0 表示永不清理（不推荐）。
+  # 有活动 run、或有残留 run.json（上次异常退出）的目录一律跳过，不会误删。
+  session_retention_hours: 168
   template_agent_dir: "/etc/ai-bridge/agent-template"  # 凭证模板（运维提供）
   framework_mcp_base: "http://localhost:8080"          # 框架 MCP 根地址
   # sidecar_binary: "/usr/local/bin/sidecar"  # 省略时用 os.Executable()
