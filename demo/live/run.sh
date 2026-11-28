@@ -31,6 +31,7 @@ BIN_W="$(winpath "$BIN_DIR")"
 FRAMEWORK_ADDR="127.0.0.1:8080"
 SIDECAR_ADDR="127.0.0.1:9100"
 PAGE_ADDR="127.0.0.1:8099"
+ERP_ADDR="127.0.0.1:9300"
 
 echo "==> 检查端口占用（上一次运行可能残留）"
 BUSY=0
@@ -83,6 +84,13 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
+echo "==> 起假 ERP 后端 MCP ($ERP_ADDR)"
+# 模拟「后端业务系统」：验证后端工具与页面工具平铺成一份表，
+# 且后端工具仍受框架的信任度门禁约束。
+ERP_PORT="${ERP_ADDR##*:}" node "$HERE/fake-erp.mjs" > "$WORK/erp.log" 2>&1 &
+PIDS+=($!)
+sleep 1
+
 echo "==> 起 sidecar ($SIDECAR_ADDR)"
 cat > "$WORK/sidecar.yaml" <<YAML
 server:
@@ -95,6 +103,13 @@ server:
   template_agent_dir: "$HERE_W/agent-template"
   framework_mcp_base: "http://$FRAMEWORK_ADDR"
   sidecar_binary: "$BIN_W/sidecar$EXE"
+
+  # 后端业务系统的 MCP 端点：与框架一起被 mcp-proxy 平铺成一份工具表。
+  # 后端工具加前缀（erp.create_order），agent 侧仍只看到一个 stdio 端点。
+  upstream_routes:
+    - name: erp
+      url: "http://$ERP_ADDR"
+      prefix: "erp"
 
 limits:
   max_concurrent_total: 4
@@ -117,6 +132,7 @@ AI_BRIDGE_ADDR="$FRAMEWORK_ADDR" \
 AI_BRIDGE_ALLOWED_ORIGINS="*" \
 AI_BRIDGE_CHAT_URL="http://$SIDECAR_ADDR/chat/turn" \
 AI_BRIDGE_EMBED_JS="$(winpath "$REPO/js/packages/embed/dist/embed.js")" \
+AI_BRIDGE_UPSTREAM_MCP="[{\"name\":\"erp\",\"url\":\"http://$ERP_ADDR\",\"prefix\":\"erp\"}]" \
   "$BIN_DIR/ai-bridge$EXE" > "$WORK/framework.log" 2>&1 &
 PIDS+=($!)
 sleep 2
@@ -134,6 +150,7 @@ echo "  三个独立进程："
 echo "    页面（目标项目）   http://$PAGE_ADDR"
 echo "    框架（独立服务）   http://$FRAMEWORK_ADDR"
 echo "    sidecar（独立服务） http://$SIDECAR_ADDR  (admin :9101, token=live-demo-token)"
+echo "    假 ERP 后端 MCP   http://$ERP_ADDR  (erp.list_orders / erp.create_order)"
 echo
 echo "  日志目录：$WORK"
 echo "  按 Ctrl+C 停止全部"

@@ -9,7 +9,12 @@
 ai-bridge 框架（独立服务）:8080   浏览器 WS + MCP + 静态资源
 sidecar（独立服务）       :9100   进程管理 + HTTP/SSE 调用面
       └── spawn → pi（真实 LLM，用完即弃）
+假 ERP 后端 MCP           :9300   模拟「后端业务系统」，提供 erp.* 工具
 ```
+
+**验证了什么**：AI 能同时操作页面（read_page/fill）和调用后端系统
+（erp.create_order），且两者受**同一套信任度门禁**约束 ——
+guide 档看不到 erp.create_order，强行调用返回 INVALID_TOOL。
 
 **目标项目与框架不同源** —— 这正是「独立运行」的关键：页面不需要部署任何后端代码。
 

@@ -68,10 +68,19 @@
 agent (pi/codex)
   │  stdio MCP：唯一端点 "aibridge"
   ▼
-sidecar mcp-proxy（路由）
-  ├─ 无前缀工具 → 框架      /mcp/{session}   ← 页面工具
-  └─ erp.* 工具 → 你的后端   http://erp/mcp   ← 后端工具
+sidecar mcp-proxy（纯转发，不做工具表合并）
+  ▼
+框架 /mcp/{session}
+  ├─ 页面工具   ← 浏览器 WS
+  └─ erp.* 工具 ← 后端 MCP（框架聚合后加前缀）
 ```
+
+**工具表只有一个来源：框架。**
+
+这是踩过坑后的设计。最初让 sidecar 自己拉各上游 `tools/list` 再合并，
+结果 **guide 档能调 act 级的后端工具** —— 因为 sidecar 不知道会话信任度，
+拉的是上游全量表。信任度门禁只存在于框架，所以工具表必须由框架唯一出，
+sidecar 只做纯转发。
 
 **为什么不直接给 agent 配第二个 MCP server**：
 
