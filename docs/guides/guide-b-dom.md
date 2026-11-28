@@ -4,6 +4,8 @@
 
 代价是工具粒度较粗（`click(handle)` 这类原子原语），换来零业务改动。
 
+> 用 Svelte？见 [guide-svelte.md](./guide-svelte.md)（有专用包 `@ai-bridge/svelte`）。
+
 ---
 
 ## 一、最小接入

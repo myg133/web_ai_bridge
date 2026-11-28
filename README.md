@@ -20,6 +20,7 @@ js/            浏览器 SDK（TypeScript）
   packages/dom/    DOM 扫描与原子原语（形态 B）
   packages/embed/  embed.js / host-bridge.js（形态 C，esbuild 构建）
   packages/react/  <AiTool> / <AiBridgeProvider> / <AiChatPanel>（形态 A）
+  packages/svelte/ Svelte 4/5：connect() / createAiStore() / <AiTool>
 python/        Python 参考实现（McpClient + ChatHandler，零三方依赖）
 protocol/      跨语言契约（JSON Schema + WS 消息表）
 docs/          设计文档与实现计划
