@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/config"
+	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"github.com/aibridge/ai-bridge/go/pkg/server"
 )
 
@@ -50,11 +51,6 @@ func main() {
 	// 平台模式下启动配置热更新：
 	//   - 事件长轮询（加速信号，收到即刷）
 	//   - 30s 轮询兜底（契约 §9.6；事件丢了也能收敛）
-	if cs, ok := src.(*config.CachedSource); ok {
-		go watchConfig(log, cs)
-		startEventPoller(log, cs, settings.TenantID)
-	}
-
 	addr := settings.Addr
 	if addr == "" {
 		addr = ":8080"
@@ -113,6 +109,15 @@ func main() {
 	if settings.TenantID != "" {
 		srv.Hub().SetTenantID(settings.TenantID)
 		log.Info("tenant scoping enabled", "tenantId", settings.TenantID)
+	}
+
+	// 平台模式下启动配置热更新：
+	//   - 事件长轮询（加速信号，收到即刷）
+	//   - TTL 轮询兜底（契约 §9.6；事件丢了也能收敛）
+	// 必须在 srv 创建之后 —— 热更新要能调用 Hub 应用新策略。
+	if cs, ok := src.(*config.CachedSource); ok {
+		go watchConfig(log, cs, srv)
+		startEventPoller(log, cs, srv)
 	}
 	httpSrv := &http.Server{
 		Addr:              addr,
@@ -178,13 +183,12 @@ func buildConfigSource(log *slog.Logger, envSettings config.Settings) (config.So
 	}), nil
 }
 
-// watchConfig 处理配置变更通知，并在变化时记录新值。
+// watchConfig 在配置变更时应用新策略到运行中的 Hub。
 //
-// 注意：**本期不做运行期热替换** —— 改信任度门禁需要同步给 Hub，
-// 而 Hub 的门禁在启动时设置。热替换的正确做法是给 Hub 加
-// SetTrustPolicy 的并发安全调用并处理"已有会话"的收敛。
-// 本期先记录日志，让人能看到"平台改了但需要重启"。
-func watchConfig(log *slog.Logger, src *config.CachedSource) {
+// 只处理**信任度策略**（maxTrustLevel / defaultTrustLevel）。
+// allowedOrigins 无法运行期生效 —— Origin 白名单在 WS 握手时使用，
+// 换白名单需要重建 handler，代价远大于收益（重启即可）。
+func watchConfig(log *slog.Logger, src *config.CachedSource, srv *server.Server) {
 	ch := src.Watch()
 	if ch == nil {
 		return
@@ -197,11 +201,47 @@ func watchConfig(log *slog.Logger, src *config.CachedSource) {
 			log.Warn("config reload failed", "err", err)
 			continue
 		}
-		log.Info("config changed (restart required to apply trust policy)",
-			"source", s.ConfigSource,
-			"maxTrust", s.MaxTrustLevel.String(),
-			"defaultTrust", s.DefaultTrustLevel.String(),
-			"origins", len(s.AllowedOrigins))
+		applyTrustPolicy(log, srv, s)
+	}
+}
+
+// applyTrustPolicy 把新的信任度策略应用到运行中的 Hub，并通知受影响会话。
+func applyTrustPolicy(log *slog.Logger, srv *server.Server, s config.Settings) {
+	hub := srv.Hub()
+
+	// 未配置时用默认值（与启动路径一致）
+	maximum := s.MaxTrustLevel
+	if maximum == 0 {
+		maximum = core.TrustAct
+	}
+	def := s.DefaultTrustLevel
+	if def == 0 {
+		def = core.TrustAssist
+	}
+
+	change, err := hub.ApplyTrustPolicy(def, maximum)
+	if err != nil {
+		log.Error("apply trust policy failed", "err", err)
+		return
+	}
+
+	log.Info("trust policy applied",
+		"maxTrust", change.MaxLevel.String(),
+		"defaultTrust", change.DefaultLevel.String(),
+		"lowered", change.Lowered,
+		"clampedSessions", change.Clamped)
+
+	// 被降级的会话必须通知前端 —— 否则用户看到的仍是旧档位，
+	// 点下去会失败且不明白原因。
+	//
+	// 下发的是该会话**实际生效**的信任度（收敛后等于新门禁），
+	// 而不是笼统的门禁上限：前端据此判断"我当前在哪一档"。
+	for _, sid := range change.Affected {
+		hub.BroadcastToSession(sid, server.Outbound{
+			Type:          "trust.changed",
+			TrustLevel:    change.MaxLevel.String(),
+			MaxTrustLevel: change.MaxLevel.String(),
+		})
 	}
 }
 
@@ -209,7 +249,7 @@ func watchConfig(log *slog.Logger, src *config.CachedSource) {
 //
 // 事件是**加速信号**：收到就立即刷新配置，收不到则靠 TTL/轮询收敛
 // （契约 §9.10）。因此轮询协程永不退出、永不因错误停止服务。
-func startEventPoller(log *slog.Logger, cs *config.CachedSource, tenantID string) {
+func startEventPoller(log *slog.Logger, cs *config.CachedSource, srv *server.Server) {
 	poller := config.NewEventPoller(config.PollerConfig{
 		BaseURL: os.Getenv("PLATFORM_BASE_URL"),
 		Token:   os.Getenv("PLATFORM_SERVICE_TOKEN"),
@@ -217,8 +257,15 @@ func startEventPoller(log *slog.Logger, cs *config.CachedSource, tenantID string
 		Log:     log,
 		OnConfigChanged: func(ev config.Event) {
 			log.Info("config.changed received, refreshing", "revision", ev.Revision)
-			// 通知 CachedSource：下一次 Load 会重新回源（清 TTL 计时）
-			cs.NotifyChanged(ev.Revision)
+			// 立即回源并应用（不等 30s 轮询）
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			s, err := cs.Load(ctx)
+			cancel()
+			if err != nil {
+				log.Warn("config refresh after event failed", "err", err)
+				return
+			}
+			applyTrustPolicy(log, srv, s)
 		},
 	})
 	go poller.Run(context.Background())

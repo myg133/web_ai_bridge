@@ -120,35 +120,100 @@ func NewHubWithTimeout(log *slog.Logger, reg *core.Registry, notifier ToolSetNot
 	return h
 }
 
-// SetTrustPolicy 设置信任度策略。
+// SetTrustPolicy 设置信任度策略（启动期调用）。
 //
 // defaultLevel 用于新会话；maxLevel 是客户端可请求的最高值
 // （0 表示不限制 = TrustAct）。
+//
+// 运行期修改请用 ApplyTrustPolicy —— 它会同时收敛已有会话。
 func (h *Hub) SetTrustPolicy(defaultLevel, maxLevel core.TrustLevel) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+	_, _ = h.ApplyTrustPolicy(defaultLevel, maxLevel)
+}
+
+// TrustPolicyChange 描述一次策略变更的影响。
+type TrustPolicyChange struct {
+	// DefaultLevel 是新的新会话默认信任度。
+	DefaultLevel core.TrustLevel
+	// MaxLevel 是新的门禁上限。
+	MaxLevel core.TrustLevel
+	// Lowered 表示门禁被收紧（已有会话可能被降级）。
+	Lowered bool
+	// Clamped 是被降级（或即将降级）的会话数。
+	Clamped int
+	// Affected 是被影响的会话 id（用于通知前端）。
+	Affected []string
+}
+
+// ApplyTrustPolicy 在运行期应用新的信任度策略，并收敛已有会话。
+//
+// # 为什么需要收敛已有会话
+//
+// 门禁收紧（例如 act → assist）时，已存在的会话可能持有比门禁更高的
+// 信任度。若不收敛，用户在上一次授权下已经提升的权限会一直有效 ——
+// 平台管理员把门禁调到 assist 却不生效，这是安全问题。
+//
+// # 为什么返回受影响列表
+//
+// 前端需要知道"你的权限被降了"。只改服务端状态的话，用户看到的按钮
+// 仍然是 act 档，点下去会失败，且不明白原因。
+//
+// # 为什么不主动广播
+//
+// 广播需要 WS 连接列表，而 Hub 里的连接可能正在并发写。本方法只返回
+// 受影响集合，由调用方（WSHandler）负责推送 —— 保持 Hub 不依赖 IO。
+func (h *Hub) ApplyTrustPolicy(defaultLevel, maxLevel core.TrustLevel) (TrustPolicyChange, error) {
 	if defaultLevel == 0 {
 		defaultLevel = core.TrustAssist
 	}
 	if maxLevel == 0 {
 		maxLevel = core.TrustAct
 	}
-	h.defaultTrust = defaultLevel.Clamp()
-	h.maxTrust = maxLevel.Clamp()
+	newDefault := defaultLevel.Clamp()
+	newMax := maxLevel.Clamp()
+
+	// 先算影响面，再改状态 —— 避免"改了一半"的中间状态被读到
+	h.mu.Lock()
+	change := TrustPolicyChange{DefaultLevel: newDefault, MaxLevel: newMax}
+	change.Lowered = newMax < h.maxTrust
+
+	for id, sess := range h.sessions {
+		if sess.TrustLevel > newMax {
+			change.Clamped++
+			change.Affected = append(change.Affected, id)
+		}
+	}
+
+	h.defaultTrust = newDefault
+	h.maxTrust = newMax
+	// 收敛会话信任度
+	for _, id := range change.Affected {
+		if sess, ok := h.sessions[id]; ok {
+			sess.TrustLevel = newMax
+			sess.UpdatedAt = time.Now()
+		}
+	}
+	h.mu.Unlock()
+
+	return change, nil
 }
 
 // clampTrust 把请求的信任度收敛到 [1, maxTrust]。
+//
+// 加读锁：maxTrust / defaultTrust 可被 ApplyTrustPolicy 在运行期修改
+// （平台配置热更新），无锁读会构成数据竞争。
 func (h *Hub) clampTrust(requested core.TrustLevel) core.TrustLevel {
-	max := h.maxTrust
+	h.mu.RLock()
+	max, def := h.maxTrust, h.defaultTrust
+	h.mu.RUnlock()
+
 	if max == 0 {
 		max = core.TrustAct
 	}
 	if requested == 0 {
-		d := h.defaultTrust
-		if d == 0 {
-			d = core.TrustAssist
+		if def == 0 {
+			def = core.TrustAssist
 		}
-		return d.Clamp()
+		return def.Clamp()
 	}
 	level := requested.Clamp()
 	if level > max {
@@ -325,6 +390,8 @@ func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.Conve
 		}
 	}
 	now := time.Now()
+	// 调用方必须已持有 h.mu（resolveSessionLocked）——
+	// defaultTrust 可被 ApplyTrustPolicy 在运行期修改。
 	d := h.defaultTrust
 	if d == 0 {
 		d = core.TrustAssist

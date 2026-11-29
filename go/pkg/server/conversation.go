@@ -36,6 +36,8 @@ func (h *Hub) newConversation(siteID, userID string) *core.ConversationSession {
 		}
 	}
 	if sess.TrustLevel == 0 {
+		// 调用方必须已持有 h.mu（本函数在加锁路径内被调用）——
+		// defaultTrust 可被 ApplyTrustPolicy 在运行期修改。
 		d := h.defaultTrust
 		if d == 0 {
 			d = core.TrustAssist
