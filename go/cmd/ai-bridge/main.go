@@ -4,10 +4,12 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -18,16 +20,37 @@ import (
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, nil))
 
-	// 配置来源抽象：现在是环境变量，接入平台后换成 PlatformSource。
-	// 装配代码不关心具体实现，只依赖 config.Source。
-	src := config.NewEnvSource()
+	// 配置来源：默认环境变量（独立部署），可选平台托管。
+	//
+	//	AIBRIDGE_CONFIG_SOURCE=env       （默认）环境变量
+	//	AIBRIDGE_CONFIG_SOURCE=platform  平台托管
+	//
+	// platform 模式需要：
+	//	PLATFORM_BASE_URL / PLATFORM_SERVICE_TOKEN / AIBRIDGE_TENANT_ID
+	//	以及可选的 AIBRIDGE_CONFIG_SNAPSHOT（快照路径）
+	//
+	// **不接平台时必须功能完整** —— 这是产品的硬承诺，
+	// 由 TestServerStartsWithoutPlatform 持续守护。
+	envSettings, _ := config.NewEnvSource().Load(context.Background())
+	src, err := buildConfigSource(log, envSettings)
+	if err != nil {
+		log.Error("build config source failed", "err", err)
+		os.Exit(1)
+	}
 	settings, err := src.Load(context.Background())
 	if err != nil {
+		// platform 模式无快照且平台不可用 → 这里必须退出（fail closed）。
+		// 不能静默用内置默认值：那会让配了门禁的站点悄悄放宽。
 		log.Error("load config failed", "source", src.Name(), "err", err)
 		os.Exit(1)
 	}
 	log.Info("config loaded", "source", settings.ConfigSource,
-		"tenantId", settings.TenantID)
+		"tenantId", settings.TenantID, "maxTrust", settings.MaxTrustLevel.String())
+
+	// 平台模式下启动配置热更新：30s 轮询（契约 §9.6）
+	if cs, ok := src.(*config.CachedSource); ok {
+		go watchConfig(log, cs)
+	}
 
 	addr := settings.Addr
 	if addr == "" {
@@ -110,4 +133,71 @@ func main() {
 	defer cancel()
 	_ = httpSrv.Shutdown(shutdownCtx)
 	log.Info("ai-bridge stopped")
+}
+
+// buildConfigSource 按环境变量选择配置来源。
+//
+// 默认 env（独立部署）。选 platform 时缺参数直接报错 ——
+// 半配置的平台模式比不接平台更危险（可能静默用错租户）。
+func buildConfigSource(log *slog.Logger, envSettings config.Settings) (config.Source, error) {
+	mode := strings.ToLower(strings.TrimSpace(os.Getenv("AIBRIDGE_CONFIG_SOURCE")))
+	if mode == "" || mode == "env" {
+		return config.NewEnvSource(), nil
+	}
+	if mode != "platform" {
+		return nil, fmt.Errorf("unknown AIBRIDGE_CONFIG_SOURCE %q (want env|platform)", mode)
+	}
+
+	baseURL := os.Getenv("PLATFORM_BASE_URL")
+	token := os.Getenv("PLATFORM_SERVICE_TOKEN")
+	snapshot := os.Getenv("AIBRIDGE_CONFIG_SNAPSHOT")
+	if snapshot == "" {
+		// 默认放在当前目录，避免"忘了配快照"导致平台抖动时起不来
+		snapshot = "aibridge-config-snapshot.json"
+	}
+
+	platform, err := config.NewPlatformSource(config.PlatformConfig{
+		BaseURL:  baseURL,
+		Token:    token,
+		AppID:    "aibridge",
+		TenantID: envSettings.TenantID,
+		Deploy:   envSettings, // 部署拓扑来自 env
+	})
+	if err != nil {
+		return nil, err
+	}
+	log.Info("config source: platform", "baseURL", baseURL,
+		"tenantId", envSettings.TenantID, "snapshot", snapshot)
+	return config.NewCachedSource(config.CachedConfig{
+		Platform: platform,
+		Path:     snapshot,
+		Log:      log,
+	}), nil
+}
+
+// watchConfig 处理配置变更通知，并在变化时记录新值。
+//
+// 注意：**本期不做运行期热替换** —— 改信任度门禁需要同步给 Hub，
+// 而 Hub 的门禁在启动时设置。热替换的正确做法是给 Hub 加
+// SetTrustPolicy 的并发安全调用并处理"已有会话"的收敛。
+// 本期先记录日志，让人能看到"平台改了但需要重启"。
+func watchConfig(log *slog.Logger, src *config.CachedSource) {
+	ch := src.Watch()
+	if ch == nil {
+		return
+	}
+	for range ch {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		s, err := src.Load(ctx)
+		cancel()
+		if err != nil {
+			log.Warn("config reload failed", "err", err)
+			continue
+		}
+		log.Info("config changed (restart required to apply trust policy)",
+			"source", s.ConfigSource,
+			"maxTrust", s.MaxTrustLevel.String(),
+			"defaultTrust", s.DefaultTrustLevel.String(),
+			"origins", len(s.AllowedOrigins))
+	}
 }

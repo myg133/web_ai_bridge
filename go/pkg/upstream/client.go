@@ -26,15 +26,15 @@ import (
 // Spec 描述一个上游 MCP 端点。
 type Spec struct {
 	// Name 是该上游的标识，用于日志与冲突诊断。
-	Name string
+	Name string `json:"name,omitempty"`
 	// URL 是 MCP 端点（Streamable HTTP，JSON-RPC over POST）。
-	URL string
+	URL string `json:"url,omitempty"`
 	// Prefix 是模型可见的工具名前缀，默认取 Name。
 	//
 	// 例：Prefix="erp" 时上游工具 create_order 暴露为 erp.create_order。
 	// 为什么要前缀：多个上游可能有同名工具，且前缀让模型能从名字判断
 	// 「这个操作影响哪个系统」。
-	Prefix string
+	Prefix string `json:"prefix,omitempty"`
 	// TrustCap 是该上游的信任度门槛（下限抬升）。
 	//
 	// 语义：这个上游被授权的最小信任度。上游工具自报 guide 时，
@@ -43,14 +43,14 @@ type Spec struct {
 	//
 	// 只抬高不降低：TrustCap 不会让 act 工具变成 guide。
 	// 0 表示不额外限制。
-	TrustCap core.TrustLevel
+	TrustCap core.TrustLevel `json:"trustCap,omitempty"`
 	// DefaultMinTrust 是上游未声明 minTrust 时使用的值。
 	// 0 表示 core.TrustAct（服务端工具默认最严格）。
-	DefaultMinTrust core.TrustLevel
+	DefaultMinTrust core.TrustLevel `json:"defaultMinTrust,omitempty"`
 	// Timeout 是单次 tools/call 的超时，默认 30s。
-	Timeout time.Duration
+	Timeout time.Duration `json:"timeout,omitempty"`
 	// Headers 是附加请求头（鉴权等）。
-	Headers map[string]string
+	Headers map[string]string `json:"headers,omitempty"`
 }
 
 // metaMinTrustKey 是上游在工具 _meta 里声明最低信任度的键。
