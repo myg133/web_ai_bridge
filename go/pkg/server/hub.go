@@ -22,7 +22,9 @@ type Hub struct {
 	conns    map[string]*conn // clientID -> conn
 	pages    map[string]*core.PageConnection
 	sessions map[string]*core.ConversationSession
-	active   map[string]string // "siteID|userID" -> sessionID
+	active   map[string]string // sessionKey() -> sessionID
+	// tenantID 是本实例的租户标识（空串 = 未启用租户）。
+	tenantID string
 	// pageSeq 是 pageId 的全局计数器。pageId 必须全局唯一（跨会话、跨用户），
 	// 否则不同用户的首个页面都会叫 p1，在 h.pages 里互相覆盖。
 	// 当前实现只使用 pageSeq[""] 一个 key。
@@ -277,6 +279,37 @@ func (h *Hub) Send(pageID string, req core.InvokeRequest) error {
 
 // --- 会话管理 ---
 
+// sessionKey 构造活动会话的索引键。
+//
+// 为什么带 tenantID：同一 siteId + userId 在不同租户下必须是不同会话。
+// 不带租户前缀的话，A 租户的登录态会被 B 租户的请求复用 —— 串租户。
+//
+// tenantID 为空时退化为 "siteID|userID"，与引入租户概念前的行为完全一致
+// （不接平台的独立部署不受影响）。
+func (h *Hub) sessionKey(siteID, userID string) string {
+	if h.tenantID == "" {
+		return siteID + "|" + userID
+	}
+	return h.tenantID + "|" + siteID + "|" + userID
+}
+
+// SetTenantID 设置本实例的租户标识。
+//
+// 空串表示不启用租户（独立部署）。非空时会话键会带上租户前缀。
+// 必须在任何页面接入之前调用（启动阶段）。
+func (h *Hub) SetTenantID(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.tenantID = id
+}
+
+// TenantID 返回本实例的租户标识。
+func (h *Hub) TenantID() string {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.tenantID
+}
+
 // resolveSessionLocked 决定页面加入哪个会话：显式 sessionId 优先，否则该用户的活动会话，否则新建。
 // 调用方必须已持有 h.mu。
 func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.ConversationSession {
@@ -285,7 +318,7 @@ func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.Conve
 			return s
 		}
 	}
-	key := siteID + "|" + userID
+	key := h.sessionKey(siteID, userID)
 	if id, ok := h.active[key]; ok {
 		if s, ok := h.sessions[id]; ok {
 			return s
@@ -299,6 +332,7 @@ func (h *Hub) resolveSessionLocked(siteID, userID, requested string) *core.Conve
 	s := &core.ConversationSession{
 		ID:         core.NewID(),
 		SiteID:     siteID,
+		TenantID:   h.tenantID,
 		UserID:     userID,
 		CreatedAt:  now,
 		UpdatedAt:  now,
@@ -407,7 +441,7 @@ func (h *Hub) detachPage(c *conn) {
 	// 该用户已无任何页面时，清掉 active 映射，避免陈旧指针长期驻留。
 	// 会话本身保留（历史可被恢复），但不再被「活动会话」引用。
 	if _, _, siteID, userID := c.meta(); siteID != "" || userID != "" {
-		key := siteID + "|" + userID
+		key := h.sessionKey(siteID, userID)
 		if sid, ok := h.active[key]; ok && !h.sessionHasPagesLocked(sid) {
 			delete(h.active, key)
 		}

@@ -30,8 +30,17 @@ type Binding struct {
 // ConversationSession 是一次对话会话。跨页面、跨标签、跨浏览器共享。
 // 会话历史由框架持有，是唯一权威。
 type ConversationSession struct {
-	ID          string
-	SiteID      string
+	ID     string
+	SiteID string
+	// TenantID 是会话所属租户。
+	//
+	// 为什么是会话维度而不是全局常量：一个 AI-Bridge 实例将来可能服务
+	// 多个租户（平台下发租户，浏览器上下文携带）。现在只有一个值
+	//（AIBRIDGE_TENANT_ID），但把它放在会话上，将来多租户时只需改
+	// 「从哪取值」，不动任何数据路径。
+	//
+	// 空串表示「未启用租户」（不接平台的独立部署），行为与引入本字段前一致。
+	TenantID    string
 	UserID      string
 	Credentials *Credentials
 	History     []Message
