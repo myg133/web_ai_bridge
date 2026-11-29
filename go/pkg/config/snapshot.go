@@ -82,6 +82,13 @@ func (c *CachedSource) Name() string {
 // Watch 透传平台来源的变更通知。
 func (c *CachedSource) Watch() <-chan Change { return c.platform.Watch() }
 
+// NotifyChanged 转发变更通知到底层平台来源。
+//
+// 用于事件轮询器：收到 config.changed 后调用，触发下一轮 Load 回源。
+func (c *CachedSource) NotifyChanged(revision string) {
+	c.platform.NotifyChanged(revision)
+}
+
 // Platform 暴露底层来源（用于事件轮询器调用 NotifyChanged）。
 func (c *CachedSource) Platform() *PlatformSource { return c.platform }
 

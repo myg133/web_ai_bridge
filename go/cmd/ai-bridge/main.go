@@ -47,9 +47,12 @@ func main() {
 	log.Info("config loaded", "source", settings.ConfigSource,
 		"tenantId", settings.TenantID, "maxTrust", settings.MaxTrustLevel.String())
 
-	// 平台模式下启动配置热更新：30s 轮询（契约 §9.6）
+	// 平台模式下启动配置热更新：
+	//   - 事件长轮询（加速信号，收到即刷）
+	//   - 30s 轮询兜底（契约 §9.6；事件丢了也能收敛）
 	if cs, ok := src.(*config.CachedSource); ok {
 		go watchConfig(log, cs)
+		startEventPoller(log, cs, settings.TenantID)
 	}
 
 	addr := settings.Addr
@@ -200,4 +203,23 @@ func watchConfig(log *slog.Logger, src *config.CachedSource) {
 			"defaultTrust", s.DefaultTrustLevel.String(),
 			"origins", len(s.AllowedOrigins))
 	}
+}
+
+// startEventPoller 启动平台事件长轮询。
+//
+// 事件是**加速信号**：收到就立即刷新配置，收不到则靠 TTL/轮询收敛
+// （契约 §9.10）。因此轮询协程永不退出、永不因错误停止服务。
+func startEventPoller(log *slog.Logger, cs *config.CachedSource, tenantID string) {
+	poller := config.NewEventPoller(config.PollerConfig{
+		BaseURL: os.Getenv("PLATFORM_BASE_URL"),
+		Token:   os.Getenv("PLATFORM_SERVICE_TOKEN"),
+		AppID:   "aibridge",
+		Log:     log,
+		OnConfigChanged: func(ev config.Event) {
+			log.Info("config.changed received, refreshing", "revision", ev.Revision)
+			// 通知 CachedSource：下一次 Load 会重新回源（清 TTL 计时）
+			cs.NotifyChanged(ev.Revision)
+		},
+	})
+	go poller.Run(context.Background())
 }
