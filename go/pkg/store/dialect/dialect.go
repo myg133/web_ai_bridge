@@ -95,6 +95,12 @@ type Dialect interface {
 	//
 	// SQLite 全库写锁 —— 上层据此决定要不要把「大批量写入」串行化。
 	SupportsConcurrentWrite() bool
+
+	// JSONType 返回 JSON 列类型（SQLite: TEXT，PG: JSONB）。
+	JSONType() string
+
+	// SupportsPartialIndex 报告是否支持 CREATE INDEX ... WHERE。
+	SupportsPartialIndex() bool
 }
 
 // ForKind 按类型返回方言实现。
@@ -199,3 +205,21 @@ func (postgresDialect) SupportsConcurrentWrite() bool { return true }
 // 没有它并发写会立刻失败而不是等待 —— 这是 SQLite 最常见的部署问题。
 // 上层在拼 DSN 时应当带上。
 const DefaultBusyTimeout = 5 * time.Second
+
+// JSONType 返回 JSON 列的类型名。
+//
+// SQLite 无原生 JSON 类型（3.38+ 的 JSONB 是 BLOB 的别名，读写行为不同），
+// 用 TEXT 存 JSON 文本最稳妥。PG 用 JSONB 以获得索引与运算符能力。
+//
+// 迁移里存审计 payload 等半结构化数据时用它。
+func (sqliteDialect) JSONType() string { return "TEXT" }
+
+// JSONType PostgreSQL 用 JSONB（可索引、可查询内部字段）。
+func (postgresDialect) JSONType() string { return "JSONB" }
+
+// PartialIndexPredicate 返回「部分索引」可用的谓词写法。
+//
+// 两个库都支持 CREATE INDEX ... WHERE <pred>，语法一致，
+// 因此这里只为对齐调用方的写法（避免有人误以为 SQLite 不支持）。
+func (sqliteDialect) SupportsPartialIndex() bool   { return true }
+func (postgresDialect) SupportsPartialIndex() bool { return true }

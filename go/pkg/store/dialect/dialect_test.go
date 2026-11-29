@@ -173,3 +173,22 @@ func boolDefault(d Dialect) string {
 	}
 	return "0"
 }
+
+// TestJSONTypeDiffers 断言 JSON 列类型在两种方言下不同。
+//
+// 审计 payload 存 JSON：SQLite 只能 TEXT（无原生类型），PG 用 JSONB
+// 以获得索引与运算符能力。若有人把这里改成一致，PG 会丢掉 JSONB 的优势。
+func TestJSONTypeDiffers(t *testing.T) {
+	sl, _ := ForKind(SQLite)
+	pg, _ := ForKind(Postgres)
+
+	if sl.JSONType() != "TEXT" {
+		t.Fatalf("sqlite JSONType = %q, want TEXT", sl.JSONType())
+	}
+	if pg.JSONType() != "JSONB" {
+		t.Fatalf("pg JSONType = %q, want JSONB", pg.JSONType())
+	}
+	if sl.JSONType() == pg.JSONType() {
+		t.Fatal("JSON type must differ across dialects")
+	}
+}
