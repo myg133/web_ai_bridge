@@ -294,22 +294,17 @@ func startEventPoller(log *slog.Logger, cs *config.CachedSource, srv *server.Ser
 		AppID:   appID,
 		Log:     log,
 		OnConfigChanged: func(ev config.Event) {
-			log.Info("config.changed received, refreshing", "revision", ev.Revision)
-			// 关键：先标记"下一次 Load 必须全量拉取"。
-			// 不设置的话 Load 会命中 TTL 缓存或带 If-None-Match 得到 304，
-			// 于是收到事件却读回旧值 —— 事件等于白收
-			//（实测踩到：平台 ETag 不随配置变更递增）。
+			log.Info("config.changed received, notifying refresher", "revision", ev.Revision)
+			// 只做通知，**实际刷新交给 watchConfig**（它监听同一个 channel）。
+			//
+			// 为什么不在这里直接 Load + apply：那会让同一次变更被执行两遍
+			// （这里一次 + watchConfig 一次），导致重复拉配置、重复应用、
+			// 日志里出现两条 trust policy applied（实测踩到）。
+			//
+			// NotifyChanged 会同时：
+			//   1. 设置 forceNext（下一次 Load 绕 ETag 全量拉）
+			//   2. 唤醒 watchConfig
 			cs.NotifyChanged(ev.Revision)
-
-			// 立即回源并应用（不等 TTL 到期）
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			s, err := cs.Load(ctx)
-			cancel()
-			if err != nil {
-				log.Warn("config refresh after event failed", "err", err)
-				return
-			}
-			applyTrustPolicy(log, srv, s)
 		},
 	})
 	go poller.Run(context.Background())
