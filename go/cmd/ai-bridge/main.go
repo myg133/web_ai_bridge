@@ -213,7 +213,7 @@ func buildConfigSource(log *slog.Logger, envSettings config.Settings) (config.So
 		return nil, err
 	}
 	log.Info("config source: platform", "baseURL", baseURL,
-		"tenantId", envSettings.TenantID, "snapshot", snapshot)
+		"appId", envSettings.AppID, "tenantId", envSettings.TenantID, "snapshot", snapshot)
 	return config.NewCachedSource(config.CachedConfig{
 		Platform: platform,
 		Path:     snapshot,
@@ -295,7 +295,13 @@ func startEventPoller(log *slog.Logger, cs *config.CachedSource, srv *server.Ser
 		Log:     log,
 		OnConfigChanged: func(ev config.Event) {
 			log.Info("config.changed received, refreshing", "revision", ev.Revision)
-			// 立即回源并应用（不等 30s 轮询）
+			// 关键：先标记"下一次 Load 必须全量拉取"。
+			// 不设置的话 Load 会命中 TTL 缓存或带 If-None-Match 得到 304，
+			// 于是收到事件却读回旧值 —— 事件等于白收
+			//（实测踩到：平台 ETag 不随配置变更递增）。
+			cs.NotifyChanged(ev.Revision)
+
+			// 立即回源并应用（不等 TTL 到期）
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			s, err := cs.Load(ctx)
 			cancel()
