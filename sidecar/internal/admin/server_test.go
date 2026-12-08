@@ -383,7 +383,8 @@ func TestUpdateConfigRecordsAudit(t *testing.T) {
 		t.Fatalf("events = %d, want 1", len(evs))
 	}
 	ev := evs[0]
-	if ev.Action != "config.update" || ev.ResourceType != "limits" {
+	// 必须是 limits.update，不能用平台保留的 config.update（§8.4）
+	if ev.Action != "limits.update" || ev.ResourceType != "limits" {
 		t.Fatalf("event = %+v", ev)
 	}
 	if ev.Result != AuditSuccess {

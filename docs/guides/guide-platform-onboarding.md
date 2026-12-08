@@ -383,7 +383,7 @@ AIBRIDGE_DB_DSN=/var/lib/ai-bridge/audit.db
 | 操作 | 事件 | 状态 |
 |---|---|---|
 | gRPC `KillRun` | `run.kill`（failure 也记，带 `errorCode`） | ✅ |
-| gRPC `UpdateConfig` | `config.update`（带 before/after） | ✅ |
+| gRPC `UpdateConfig` | `limits.update`（带 before/after） | ✅ |
 
 配置（`sidecar.yaml`；**密钥与平台地址走环境变量**，不写进配置文件）：
 
@@ -394,6 +394,30 @@ audit:
   # module / tenant_id / platform_base_url 留空则取 $PLATFORM_APP_ID / $PLATFORM_TENANT_ID / $PLATFORM_BASE_URL
   # service_token_env: PLATFORM_SERVICE_TOKEN
 ```
+
+### ⚠️ 不要占用平台保留的 action
+
+契约 §8.4 把两个 action 保留给平台自己：
+
+| action | 含义 | resource.type |
+|---|---|---|
+| `config.update` | 系统级配置写入 | `app` |
+| `user.config.update` | 用户级配置写入 | `user-preference` |
+
+我方管理操作的 action 命名（**刻意避开上面两个**）：
+
+| 出处 | action | resource.type |
+|---|---|---|
+| 框架 `upstream/resync` | `upstream.resync` | `upstream` |
+| sidecar `KillRun` | `run.kill` | `run` |
+| sidecar `UpdateConfig` | `limits.update` | `limits` |
+
+> 早期 sidecar 用的是 `config.update`（与平台保留名撞车），
+> 会让平台审计页按 action 归类时把「调整并发上限」和「平台改配置」混在一起。
+> 已改为 `limits.update` 并实测可被平台接受。
+>
+> 另外：审计事件的 `errorCode` **不需要**在 manifest 的 `errorCodes` 里注册 ——
+> 那个注册要求只针对 HTTP 响应（ProblemDetails）。
 
 ### 为什么两个进程各持独立 outbox
 

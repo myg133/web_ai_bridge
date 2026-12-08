@@ -63,6 +63,21 @@ const (
 	AuditFailure = "failure"
 )
 
+// 审计 action 常量（`<resource>.<verb>`，契约 §8.1）。
+//
+// ⚠️ **平台保留的 action 不要占用**：
+//   - `config.update`      系统级配置写入（§8.4，resource.type = app）
+//   - `user.config.update` 用户级配置写入（§8.4，resource.type = user-preference）
+//
+// 占用同名会让平台审计页按 action 归类时把两类事件混在一起。
+// 本 sidecar 的管理操作因此用独立的资源名（`run.*` / `limits.*`）。
+const (
+	// AudActionRunKill 对应 gRPC KillRun。
+	AudActionRunKill = "run.kill"
+	// AudActionLimitsUpdate 对应 gRPC UpdateConfig（并发/超时限制）。
+	AudActionLimitsUpdate = "limits.update"
+)
+
 // Options 是构造 Server 的参数。
 type Options struct {
 	Log      *slog.Logger
@@ -193,7 +208,7 @@ func (s *Server) KillRun(ctx context.Context, req *pb.KillRunRequest) (*pb.KillR
 			res, code = AuditFailure, "RUN_NOT_FOUND_OR_FINISHED"
 		}
 		s.auditor.Record(ctx, AdminAuditEvent{
-			Action:       "run.kill",
+			Action:       AudActionRunKill,
 			ResourceType: "run",
 			ResourceID:   id,
 			Result:       res,
@@ -215,8 +230,12 @@ func (s *Server) UpdateConfig(ctx context.Context, req *pb.UpdateConfigRequest) 
 	beforeLimits := s.manager.CurrentLimits()
 	limits := s.manager.UpdateLimits(patch)
 	if s.auditor != nil {
+		// action 用 `limits.update` 而非 `config.update`：
+		// 契约 §8.4 把 `config.update` 保留给**平台自己的系统级配置写入**
+		//（resource.type = app）。复用同名会让平台审计页按 action 归类时
+		// 把"sidecar 调并发上限"与"平台改配置"混在一起。
 		s.auditor.Record(ctx, AdminAuditEvent{
-			Action:       "config.update",
+			Action:       AudActionLimitsUpdate,
 			ResourceType: "limits",
 			ResourceID:   "default",
 			Result:       AuditSuccess,
