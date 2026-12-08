@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -51,6 +52,9 @@ type PlatformSource struct {
 
 	// 部署拓扑配置：平台不管这些，从环境变量带过来
 	deploy deploySettings
+
+	// log 用于配置异常的告警（如配置值相互矛盾）。
+	log *slog.Logger
 
 	mu       sync.RWMutex
 	settings Settings
@@ -99,6 +103,8 @@ type PlatformConfig struct {
 	Deploy Settings
 	// HTTP 可替换（测试用）。
 	HTTP *http.Client
+	// Log 可选。
+	Log *slog.Logger
 }
 
 // NewPlatformSource 创建平台配置来源。
@@ -118,7 +124,12 @@ func NewPlatformSource(cfg PlatformConfig) (*PlatformSource, error) {
 	if h == nil {
 		h = &http.Client{Timeout: 15 * time.Second}
 	}
+	log := cfg.Log
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	return &PlatformSource{
+		log:      log,
 		client:   h,
 		baseURL:  strings.TrimRight(cfg.BaseURL, "/"),
 		token:    cfg.Token,
@@ -359,8 +370,19 @@ func (p *PlatformSource) build(items []configItem) Settings {
 		}
 	}
 
-	// 会话默认信任度不能超过门禁上限，否则门禁形同虚设
+	// 会话默认信任度不能超过门禁上限。
+	//
+	// 平台允许配出 defaultTrustLevel(assist) > maxTrustLevel(guide) 这种
+	// 语义矛盾的组合（实测遇到）。不 clamp 的话：
+	//   - 新会话被设为 assist，随后被 clampTrust 收敛到 guide
+	//   - 行为其实也对，但"配置说的是 A、实际是 B"很难排障
+	// 因此这里显式 clamp，并**记录下来**（否则日志与平台配置对不上，
+	// 排查时会怀疑读错配置）。
 	if s.DefaultTrustLevel > s.MaxTrustLevel {
+		p.log.Warn("defaultTrustLevel exceeds maxTrustLevel, clamping",
+			"configuredDefault", s.DefaultTrustLevel.String(),
+			"maxTrustLevel", s.MaxTrustLevel.String(),
+			"effectiveDefault", s.MaxTrustLevel.String())
 		s.DefaultTrustLevel = s.MaxTrustLevel
 	}
 	return s

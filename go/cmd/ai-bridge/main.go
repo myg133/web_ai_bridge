@@ -208,6 +208,7 @@ func buildConfigSource(log *slog.Logger, envSettings config.Settings) (config.So
 		AppID:    envSettings.AppID,
 		TenantID: envSettings.TenantID,
 		Deploy:   envSettings, // 部署拓扑来自 env
+		Log:      log,
 	})
 	if err != nil {
 		return nil, err
