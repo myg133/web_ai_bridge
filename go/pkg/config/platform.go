@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/aibridge/ai-bridge/go/pkg/core"
@@ -60,6 +61,14 @@ type PlatformSource struct {
 
 	watchOnce sync.Once
 	watch     chan Change
+
+	// forceNext 为 true 时，下一次 Load 会绕过 ETag 全量拉取。
+	//
+	// 为什么需要：实测发现平台的 ETag 在配置值变更后**可能不递增**
+	// （同一 revision/ETag 对应不同内容）。此时带 If-None-Match 会
+	// 一直拿到 304，永远读不到新值 —— TTL 兜底也随之失效。
+	// 收到 config.changed 事件说明"确实变了"，因此必须强制全量拉。
+	forceNext atomic.Bool
 }
 
 type deploySettings struct {
@@ -136,6 +145,10 @@ func (p *PlatformSource) Watch() <-chan Change {
 // 非阻塞：通道满时丢弃（调用方会靠 TTL 或下次轮询收敛，
 // 事件只是加速信号 —— 契约 §9.10）。
 func (p *PlatformSource) NotifyChanged(revision string) {
+	// 强制下一次 Load 全量拉取（绕过 ETag）——
+	// 事件已明确告诉我们"配置变了"，不能再信任 ETag。
+	p.forceNext.Store(true)
+
 	p.watchOnce.Do(func() { p.watch = make(chan Change, 1) })
 	select {
 	case p.watch <- Change{Revision: revision}:
@@ -157,8 +170,15 @@ func (p *PlatformSource) Load(ctx context.Context) (Settings, error) {
 	ttl := p.ttl
 	p.mu.RUnlock()
 
+	// 事件说"变了"→ 无视 TTL 与 ETag，强制全量拉取
+	force := p.forceNext.Swap(false)
+	if force {
+		loadedAt = time.Time{} // 让下面的 TTL 判断失效
+		etag = ""              // 不带 If-None-Match
+	}
+
 	// TTL 内直接用缓存（不必回源）
-	if !loadedAt.IsZero() && time.Since(loadedAt) < ttl {
+	if !force && !loadedAt.IsZero() && time.Since(loadedAt) < ttl {
 		return cached, nil
 	}
 

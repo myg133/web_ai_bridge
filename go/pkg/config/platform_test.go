@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -27,6 +28,7 @@ type fakeCfgPlatform struct {
 	ttl      string
 	status   int
 	hits     atomic.Int32
+	mu       sync.Mutex
 	// respectETag 为 true 时，带匹配的 If-None-Match 返回 304
 	respectETag bool
 	// rawBody 非空时直接返回它（模拟真实响应形状，如数字 revision）
@@ -528,5 +530,81 @@ func TestPlatformReadsNumericRevision(t *testing.T) {
 	}
 	if p.Revision() != "1" {
 		t.Fatalf("revision = %q, want \"1\"", p.Revision())
+	}
+}
+
+// TestNotifyChangedForcesFullReload 断言事件触发时绕过 ETag 全量拉取。
+//
+// 背景（实测）：平台的 ETag 在配置值变更后可能**不递增** ——
+// 同一 W/"1" 对应过 maxTrustLevel=act 和 assist 两个内容。
+// 此时带 If-None-Match 会一直拿到 304，永远读不到新值，
+// TTL 兜底也随之失效。事件是唯一可靠的"该刷新了"信号，
+// 因此收到事件必须强制全量。
+func TestNotifyChangedForcesFullReload(t *testing.T) {
+	f := &fakeCfgPlatform{
+		items:       map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "act"},
+		revision:    "1",
+		etag:        `W/"1"`,
+		respectETag: true,
+	}
+	p := newPlatform(t, f)
+
+	// 首次加载
+	if _, err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if f.hits.Load() != 1 {
+		t.Fatalf("hits = %d", f.hits.Load())
+	}
+
+	// 平台侧内容变了，但 revision/ETag 没变
+	f.mu.Lock()
+	f.items = map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "guide"}
+	f.mu.Unlock()
+
+	// 事件通知：应强制全量拉取（绕过 ETag），拿到新值
+	p.NotifyChanged("1")
+
+	s, err := p.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.MaxTrustLevel != core.TrustGuide {
+		t.Fatalf("maxTrust = %v, want guide (event must force full reload)",
+			s.MaxTrustLevel)
+	}
+	if f.hits.Load() != 2 {
+		t.Fatalf("hits = %d, want 2 (must re-fetch despite same ETag)", f.hits.Load())
+	}
+}
+
+// TestForceNextDoesNotAffectNextLoad 断言强制只生效一次。
+//
+// 否则事件之后每次 Load 都全量拉取，把 ETag 优化的收益全丢掉。
+func TestForceNextDoesNotAffectNextLoad(t *testing.T) {
+	f := &fakeCfgPlatform{
+		items:       map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "act"},
+		revision:    "1",
+		etag:        `W/"1"`,
+		respectETag: true,
+	}
+	p := newPlatform(t, f)
+
+	if _, err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.NotifyChanged("1") // 强制一次
+	if _, err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	firstTwo := f.hits.Load()
+
+	// 再 Load：TTL 内应直接用缓存，不发起请求
+	if _, err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.hits.Load(); got != firstTwo {
+		t.Fatalf("third Load hit platform again (%d → %d); force must be one-shot",
+			firstTwo, got)
 	}
 }
