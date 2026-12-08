@@ -1,5 +1,7 @@
 package manifest
 
+import "github.com/aibridge/ai-bridge/go/pkg/config"
+
 // AIBridge 返回 AI-Bridge 的应用描述。
 //
 // # 能力取舍
@@ -24,9 +26,10 @@ package manifest
 // upstreamMCP 也暂留环境变量：它是数组+对象的复杂结构，
 // 契约的 schema 子集（深度≤4、不支持 oneOf）能否表达需要实测，
 // 且它是运维配置而非业务策略。
-func AIBridge(baseURL, version string) *Manifest {
+func AIBridge(appID, baseURL, version string) *Manifest {
+	appID = config.ResolveAppID(appID)
 	return &Manifest{
-		ID:      "aibridge",
+		ID:      appID,
 		Name:    "AI Bridge",
 		Version: version,
 		Enabled: true,
@@ -38,19 +41,19 @@ func AIBridge(baseURL, version string) *Manifest {
 			CapAuditManagement,
 		},
 		Permissions: []Permission{
-			{Code: "aibridge:config:read", Name: "查看 AI 助手设置", Type: "menu"},
-			{Code: "aibridge:config:write", Name: "修改 AI 助手设置", Type: "button"},
+			{Code: config.Permission(appID, "config", "read"), Name: "查看 AI 助手设置", Type: "menu"},
+			{Code: config.Permission(appID, "config", "write"), Name: "修改 AI 助手设置", Type: "button"},
 		},
 		Menus: []Menu{
 			{
 				Label: "AI 助手设置",
 				Icon:  "sparkle",
-				Route: "/admin/apps/aibridge/settings",
-				Perm:  "aibridge:config:read",
+				Route: "/admin/apps/" + appID + "/settings",
+				Perm:  config.Permission(appID, "config", "read"),
 			},
 		},
 		Dependencies: []string{},
-		Config:       configSpec(),
+		Config:       configSpec(appID),
 		Runtime: Runtime{
 			Kind:          "remote",
 			BaseURL:       baseURL,
@@ -62,15 +65,15 @@ func AIBridge(baseURL, version string) *Manifest {
 			BusinessPath:  "none",
 			Routes:        nil, // 不暴露任何 /api/aibridge/* 端点
 		},
-		Admin:      adminSpec(),
+		Admin:      adminSpec(appID),
 		ErrorCodes: errorCodes(),
 	}
 }
 
 // configSpec 定义三个站点策略配置键。
-func configSpec() ConfigSpec {
+func configSpec(appID string) ConfigSpec {
 	return ConfigSpec{
-		"app.aibridge.maxTrustLevel": {
+		config.ConfigKey(appID, config.SuffixMaxTrustLevel): {
 			Type:           "enum",
 			Scopes:         []string{"platform", "tenant"},
 			UserEditable:   false,
@@ -85,7 +88,7 @@ func configSpec() ConfigSpec {
 			Group: "trust",
 			Order: 10,
 		},
-		"app.aibridge.defaultTrustLevel": {
+		config.ConfigKey(appID, config.SuffixDefaultTrustLevel): {
 			Type:           "enum",
 			Scopes:         []string{"platform", "tenant"},
 			UserEditable:   false,
@@ -100,7 +103,7 @@ func configSpec() ConfigSpec {
 			Group: "trust",
 			Order: 20,
 		},
-		"app.aibridge.allowedOrigins": {
+		config.ConfigKey(appID, config.SuffixAllowedOrigins): {
 			Type:           "stringList",
 			Scopes:         []string{"platform", "tenant"},
 			UserEditable:   false,
@@ -117,7 +120,7 @@ func configSpec() ConfigSpec {
 //
 // 只有 config 数据源 —— 没有 table / stats（那需要 proxy 数据源，
 // 平台无入站签名，见能力取舍）。
-func adminSpec() *Admin {
+func adminSpec(appID string) *Admin {
 	return &Admin{
 		Version: "1.1",
 		Pages: []Page{
@@ -126,7 +129,7 @@ func adminSpec() *Admin {
 				Placement:  "app",
 				Title:      "AI 助手设置",
 				Icon:       "sparkle",
-				Permission: "aibridge:config:read",
+				Permission: config.Permission(appID, "config", "read"),
 				Sections: []Section{
 					{
 						Component: "form",
@@ -134,14 +137,14 @@ func adminSpec() *Admin {
 						Source:    &DataSource{Type: "config", Scope: "tenant"},
 						Fields: []Field{
 							{
-								Key:      "app.aibridge.maxTrustLevel",
+								Key:      config.ConfigKey(appID, config.SuffixMaxTrustLevel),
 								Label:    "最高信任度",
 								Type:     "select",
 								Options:  []string{"guide", "assist", "act"},
 								Required: true,
 							},
 							{
-								Key:      "app.aibridge.defaultTrustLevel",
+								Key:      config.ConfigKey(appID, config.SuffixDefaultTrustLevel),
 								Label:    "默认信任度",
 								Type:     "select",
 								Options:  []string{"guide", "assist", "act"},
@@ -155,7 +158,7 @@ func adminSpec() *Admin {
 						Source:    &DataSource{Type: "config", Scope: "tenant"},
 						Fields: []Field{
 							{
-								Key:   "app.aibridge.allowedOrigins",
+								Key:   config.ConfigKey(appID, config.SuffixAllowedOrigins),
 								Label: "允许的来源",
 								Type:  "stringList",
 							},

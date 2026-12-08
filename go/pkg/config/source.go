@@ -48,6 +48,15 @@ type Settings struct {
 	// EmbedJS 是 embed.js 文件路径（部署拓扑，不托管）。
 	EmbedJS string
 
+	// AppID 是本模块在平台上的应用标识。
+	//
+	// 平台分配的 ID 可能是 UUID 形式（如 app-0e9cfb36-...）。
+	// 它决定三件事：manifest 的 id、配置键前缀（app.<appId>.）、
+	// 权限点前缀（<appId>:config:read）、API 路径（/api/apps/<appId>/...）。
+	//
+	// 留空时用 legacyAppID（"aibridge"），保证独立部署不受影响。
+	AppID string
+
 	// TenantID 是租户标识。空串表示未启用租户（独立部署）。
 	TenantID string
 
@@ -127,6 +136,7 @@ func (e *EnvSource) Load(_ context.Context) (Settings, error) {
 		Addr:         e.getenv("AI_BRIDGE_ADDR"),
 		ChatURL:      e.getenv("AI_BRIDGE_CHAT_URL"),
 		EmbedJS:      e.getenv("AI_BRIDGE_EMBED_JS"),
+		AppID:        ResolveAppID(e.getenv("AIBRIDGE_APP_ID")),
 		TenantID:     strings.TrimSpace(e.getenv("AIBRIDGE_TENANT_ID")),
 		ConfigSource: "env",
 	}

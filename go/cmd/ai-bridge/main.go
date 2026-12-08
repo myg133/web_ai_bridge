@@ -117,7 +117,7 @@ func main() {
 	// 必须在 srv 创建之后 —— 热更新要能调用 Hub 应用新策略。
 	if cs, ok := src.(*config.CachedSource); ok {
 		go watchConfig(log, cs, srv)
-		startEventPoller(log, cs, srv)
+		startEventPoller(log, cs, srv, settings.AppID)
 	}
 	httpSrv := &http.Server{
 		Addr:              addr,
@@ -167,7 +167,7 @@ func buildConfigSource(log *slog.Logger, envSettings config.Settings) (config.So
 	platform, err := config.NewPlatformSource(config.PlatformConfig{
 		BaseURL:  baseURL,
 		Token:    token,
-		AppID:    "aibridge",
+		AppID:    envSettings.AppID,
 		TenantID: envSettings.TenantID,
 		Deploy:   envSettings, // 部署拓扑来自 env
 	})
@@ -249,11 +249,11 @@ func applyTrustPolicy(log *slog.Logger, srv *server.Server, s config.Settings) {
 //
 // 事件是**加速信号**：收到就立即刷新配置，收不到则靠 TTL/轮询收敛
 // （契约 §9.10）。因此轮询协程永不退出、永不因错误停止服务。
-func startEventPoller(log *slog.Logger, cs *config.CachedSource, srv *server.Server) {
+func startEventPoller(log *slog.Logger, cs *config.CachedSource, srv *server.Server, appID string) {
 	poller := config.NewEventPoller(config.PollerConfig{
 		BaseURL: os.Getenv("PLATFORM_BASE_URL"),
 		Token:   os.Getenv("PLATFORM_SERVICE_TOKEN"),
-		AppID:   "aibridge",
+		AppID:   appID,
 		Log:     log,
 		OnConfigChanged: func(ev config.Event) {
 			log.Info("config.changed received, refreshing", "revision", ev.Revision)

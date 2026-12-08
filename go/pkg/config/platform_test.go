@@ -122,9 +122,9 @@ func TestPlatformRequiresToken(t *testing.T) {
 func TestPlatformReadsConfig(t *testing.T) {
 	f := &fakeCfgPlatform{
 		items: map[string]any{
-			KeyMaxTrustLevel:     "assist",
-			KeyDefaultTrustLevel: "guide",
-			KeyAllowedOrigins:    []string{"https://acme.com", "https://b.com"},
+			ConfigKey("aibridge", SuffixMaxTrustLevel):     "assist",
+			ConfigKey("aibridge", SuffixDefaultTrustLevel): "guide",
+			ConfigKey("aibridge", SuffixAllowedOrigins):    []string{"https://acme.com", "https://b.com"},
 		},
 		revision: "12",
 	}
@@ -158,7 +158,7 @@ func TestPlatformReadsConfig(t *testing.T) {
 //
 // Addr / ChatURL / EmbedJS 是「这个进程怎么跑」，平台不管。
 func TestPlatformKeepsDeploySettings(t *testing.T) {
-	f := &fakeCfgPlatform{items: map[string]any{KeyMaxTrustLevel: "act"}, revision: "1"}
+	f := &fakeCfgPlatform{items: map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "act"}, revision: "1"}
 	p := newPlatform(t, f)
 
 	s, err := p.Load(context.Background())
@@ -196,8 +196,8 @@ func TestPlatformFallsBackToDescriptorDefaults(t *testing.T) {
 func TestPlatformClampsDefaultToMax(t *testing.T) {
 	f := &fakeCfgPlatform{
 		items: map[string]any{
-			KeyMaxTrustLevel:     "guide", // 上限 guide
-			KeyDefaultTrustLevel: "act",   // 默认却要 act
+			ConfigKey("aibridge", SuffixMaxTrustLevel):     "guide", // 上限 guide
+			ConfigKey("aibridge", SuffixDefaultTrustLevel): "act",   // 默认却要 act
 		},
 		revision: "1",
 	}
@@ -215,7 +215,7 @@ func TestPlatformClampsDefaultToMax(t *testing.T) {
 // TestPlatformCachesWithinTTL 断言 TTL 内不重复回源。
 func TestPlatformCachesWithinTTL(t *testing.T) {
 	f := &fakeCfgPlatform{
-		items:    map[string]any{KeyMaxTrustLevel: "assist"},
+		items:    map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "assist"},
 		revision: "1",
 		ttl:      "60",
 	}
@@ -234,7 +234,7 @@ func TestPlatformCachesWithinTTL(t *testing.T) {
 // TestPlatformHandles304 断言 304 时复用上次配置。
 func TestPlatformHandles304(t *testing.T) {
 	f := &fakeCfgPlatform{
-		items:       map[string]any{KeyMaxTrustLevel: "assist"},
+		items:       map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "assist"},
 		revision:    "1",
 		etag:        `W/"1"`,
 		respectETag: true,
@@ -308,7 +308,7 @@ func TestSnapshotSavesAndLoads(t *testing.T) {
 	path := filepath.Join(dir, "cfg.json")
 
 	f := &fakeCfgPlatform{
-		items:    map[string]any{KeyMaxTrustLevel: "assist", KeyAllowedOrigins: []string{"https://a.com"}},
+		items:    map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "assist", ConfigKey("aibridge", SuffixAllowedOrigins): []string{"https://a.com"}},
 		revision: "7",
 	}
 	p := newPlatform(t, f)
@@ -372,7 +372,7 @@ func TestSnapshotCorruptedIsRejected(t *testing.T) {
 	path := filepath.Join(dir, "cfg.json")
 
 	// 先正常写一份
-	f := &fakeCfgPlatform{items: map[string]any{KeyMaxTrustLevel: "guide"}, revision: "1"}
+	f := &fakeCfgPlatform{items: map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "guide"}, revision: "1"}
 	p := newPlatform(t, f)
 	c := NewCachedSource(CachedConfig{Platform: p, Path: path, Log: quietLog()})
 	if _, err := c.Load(context.Background()); err != nil {
@@ -406,7 +406,7 @@ func TestSnapshotAtomicWrite(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "cfg.json")
 
-	f := &fakeCfgPlatform{items: map[string]any{KeyMaxTrustLevel: "guide"}, revision: "1"}
+	f := &fakeCfgPlatform{items: map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "guide"}, revision: "1"}
 	p := newPlatform(t, f)
 	c := NewCachedSource(CachedConfig{Platform: p, Path: path, Log: quietLog()})
 	if _, err := c.Load(context.Background()); err != nil {

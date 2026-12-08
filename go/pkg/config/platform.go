@@ -26,13 +26,6 @@ const (
 	PollInterval = 30 * time.Second
 )
 
-// 配置键常量。必须与 manifest 里声明的一致。
-const (
-	KeyMaxTrustLevel     = "app.aibridge.maxTrustLevel"
-	KeyDefaultTrustLevel = "app.aibridge.defaultTrustLevel"
-	KeyAllowedOrigins    = "app.aibridge.allowedOrigins"
-)
-
 // PlatformSource 从平台读取配置。
 //
 // # 定位
@@ -106,10 +99,7 @@ func NewPlatformSource(cfg PlatformConfig) (*PlatformSource, error) {
 	if strings.TrimSpace(cfg.BaseURL) == "" {
 		return nil, fmt.Errorf("config: platform source requires BaseURL")
 	}
-	appID := cfg.AppID
-	if appID == "" {
-		appID = "aibridge"
-	}
+	appID := ResolveAppID(cfg.AppID)
 	h := cfg.HTTP
 	if h == nil {
 		h = &http.Client{Timeout: 15 * time.Second}
@@ -301,6 +291,7 @@ func (p *PlatformSource) build(items []configItem) Settings {
 		Addr:         p.deploy.Addr,
 		ChatURL:      p.deploy.ChatURL,
 		EmbedJS:      p.deploy.EmbedJS,
+		AppID:        p.appID,
 		TenantID:     p.tenantID,
 		UpstreamMCP:  p.deploy.UpstreamMCP,
 		ConfigSource: "platform",
@@ -311,17 +302,22 @@ func (p *PlatformSource) build(items []configItem) Settings {
 	s.MaxTrustLevel = core.TrustAct
 	s.DefaultTrustLevel = core.TrustAssist
 
+	// 键名含 appId，因此逐项比对完整键名
+	kMax := ConfigKey(p.appID, SuffixMaxTrustLevel)
+	kDef := ConfigKey(p.appID, SuffixDefaultTrustLevel)
+	kOrg := ConfigKey(p.appID, SuffixAllowedOrigins)
+
 	for _, it := range items {
 		switch it.Key {
-		case KeyMaxTrustLevel:
+		case kMax:
 			if lvl := parseTrust(it.Value); lvl != 0 {
 				s.MaxTrustLevel = lvl
 			}
-		case KeyDefaultTrustLevel:
+		case kDef:
 			if lvl := parseTrust(it.Value); lvl != 0 {
 				s.DefaultTrustLevel = lvl
 			}
-		case KeyAllowedOrigins:
+		case kOrg:
 			s.AllowedOrigins = parseStringList(it.Value)
 		}
 	}

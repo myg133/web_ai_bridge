@@ -94,10 +94,7 @@ func NewEventPoller(cfg PollerConfig) *EventPoller {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	appID := cfg.AppID
-	if appID == "" {
-		appID = "aibridge"
-	}
+	appID := ResolveAppID(cfg.AppID)
 	return &EventPoller{
 		client:          h,
 		baseURL:         strings.TrimRight(cfg.BaseURL, "/"),

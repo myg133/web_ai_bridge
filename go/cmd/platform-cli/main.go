@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/aibridge/ai-bridge/go/pkg/config"
 	"github.com/aibridge/ai-bridge/go/pkg/manifest"
 )
 
@@ -59,7 +60,8 @@ func runManifest(args []string) int {
 		"platform base URL (env PLATFORM_BASE_URL)")
 	token := fs.String("token", os.Getenv("PLATFORM_SERVICE_TOKEN"),
 		"service token (env PLATFORM_SERVICE_TOKEN)")
-	appID := fs.String("app", "aibridge", "application id")
+	appID := fs.String("app", os.Getenv("AIBRIDGE_APP_ID"),
+		"application id (env AIBRIDGE_APP_ID, default aibridge)")
 	version := fs.String("version", "", "app version (x.y.z), required for push/activate")
 	runtimeURL := fs.String("runtime-url", "", "this app's public base URL, required for push")
 	dryRun := fs.Bool("dry-run", false, "validate locally and print the bundle without pushing")
@@ -77,7 +79,8 @@ func runManifest(args []string) int {
 			fmt.Fprintln(os.Stderr, "push requires --version and --runtime-url")
 			return 2
 		}
-		m := manifest.AIBridge(*runtimeURL, *version)
+		resolvedApp := config.ResolveAppID(*appID)
+		m := manifest.AIBridge(resolvedApp, *runtimeURL, *version)
 
 		// 先做本地校验并打印结果 —— 即使 dry-run 也值得跑
 		if errs := m.Validate(); len(errs) > 0 {
@@ -104,7 +107,7 @@ func runManifest(args []string) int {
 		}
 
 		c := manifest.NewClient(manifest.ClientConfig{
-			BaseURL: *baseURL, Token: *token, AppID: *appID,
+			BaseURL: *baseURL, Token: *token, AppID: resolvedApp,
 		})
 		res, err := c.Publish(ctx, m)
 		if err != nil {
@@ -127,6 +130,7 @@ func runManifest(args []string) int {
 		return 0
 
 	case "activate":
+		resolvedApp := config.ResolveAppID(*appID)
 		if *version == "" {
 			fmt.Fprintln(os.Stderr, "activate requires --version")
 			return 2
@@ -136,7 +140,7 @@ func runManifest(args []string) int {
 			return 2
 		}
 		c := manifest.NewClient(manifest.ClientConfig{
-			BaseURL: *baseURL, Token: *token, AppID: *appID,
+			BaseURL: *baseURL, Token: *token, AppID: resolvedApp,
 		})
 		res, err := c.Activate(ctx, *version)
 		if err != nil {
@@ -148,12 +152,13 @@ func runManifest(args []string) int {
 		return 0
 
 	case "status":
+		resolvedApp := config.ResolveAppID(*appID)
 		if *baseURL == "" || *token == "" {
 			fmt.Fprintln(os.Stderr, "status requires --base-url and --token")
 			return 2
 		}
 		c := manifest.NewClient(manifest.ClientConfig{
-			BaseURL: *baseURL, Token: *token, AppID: *appID,
+			BaseURL: *baseURL, Token: *token, AppID: resolvedApp,
 		})
 		act, err := c.GetActive(ctx)
 		if err != nil {
