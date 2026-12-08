@@ -1,4 +1,8 @@
-# 需平台方确认的问题清单（v2，2026-12-08 更新）
+# 需平台方确认的问题清单（v3，2026-12-08 更新）
+
+> **状态**：契约已二次更新（2026-12-08 修订），我方 P0 反馈**全部被采纳**。
+> 已用 `tools/check-contract.sh` 确认本地 pin 与平台一致（0 变化）。
+> 剩余仅 1 项文档级不一致（见下）。
 
 > 契约已改为平台侧托管：`/contracts/external-module/v1/`（含 JSON 索引与全部文件）
 > 索引端点：`GET /contracts/external-module/v1/` → `{version, contract, baseUrl, files[{path,sha256,size}]}`
@@ -7,7 +11,18 @@
 
 ---
 
-## ✅ 已解决（无需回复）
+## ✅ 已解决（契约 2026-12-08 修订，无需回复）
+
+| # | 我已提的问题 | 契约的回应 |
+|---|---|---|
+| P0-1 | ETag 不随配置变更递增 | ✅ 改为**内容摘要**；并把「收到事件必须无视 TTL/ETag 全量拉取」写成硬要求 |
+| P0-2 | `actor`/`traceId` 必填但未标 | ✅ §8.1 补全必填字段清单，含系统调用格式 `system:<appId>` |
+| P0-3 | 422 语义不明 | ✅ 明确「字段问题不可自动重试；修正后可重试，eventId 不变仍幂等」 |
+| P1-4 | 权限点 module ≠ appId | ✅ §6 改为强制 `= appId`，并明确「声明成 aibridge:config:* 不会获得授权」 |
+| P1-5 | `routes: null` 被 422 | ✅ schema 给 `routes`/`dependencies`/`errorCodes` 加 `"default": []` |
+| P2-7 | i18n 怎么提供 | ✅ 纠正为「平台不托管文案，应用自行提供」 |
+| — | revision 两种类型 | ✅ 明确：配置读响应是**整数**、事件/审计是**不透明字符串**，不可跨端比较 |
+
 
 | # | 原问题 | 结论 |
 |---|---|---|
@@ -20,7 +35,32 @@
 
 ---
 
-## 🔴 P0：仍未解决，且影响正确性
+## 🟡 仅剩 1 项：openapi 的 revision 类型仍是 string
+
+**契约正文**（v1.md §8.4 + §9.6）明确：
+
+> 审计事件里的 `revision` 是**不透明字符串**……它与 §9.6 配置读响应里的**整数**
+> `revision` 不是同一类型。
+
+**但 openapi 没同步**：
+
+```yaml
+# openapi/platform-api.openapi.yaml:231-233
+required: [revision, items]
+properties:
+  revision: { type: string, example: 't:42' }    ← 说 string，实际是 integer
+```
+
+**影响**：按 openapi 生成客户端代码的人会得到 `string` 类型，然后解析配置响应失败
+（`cannot unmarshal number into Go struct field .revision of type string`）。
+我方改用宽容解析（number/string 都收）绕过了，但这是文档级陷阱。
+
+**请求**：把 openapi 的 `revision` 改为 `type: integer`（配置读接口），
+或在 schema 里写明"integer，示例 42"。
+
+---
+
+## （历史）P0 问题，已在契约修订中解决
 
 ### 1. `revision` 与 `ETag` 未随配置变更递增 —— 与契约明确矛盾
 
