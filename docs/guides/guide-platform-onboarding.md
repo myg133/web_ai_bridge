@@ -268,3 +268,90 @@ unset AIBRIDGE_CONFIG_SOURCE PLATFORM_BASE_URL PLATFORM_SERVICE_TOKEN AIBRIDGE_T
 期望日志：`config loaded source=env tenantId=""`，功能完整。
 
 这条由测试守护：`TestServerStartsWithoutPlatform` / `TestStoreIsOptional`。
+
+
+---
+
+## 八、联调实测记录（2026-12-08）
+
+以下是**真实平台**上跑通后记录的差异与坑，接入新环境时先看这一节。
+
+### 已确认可用的配置
+
+```bash
+AIBRIDGE_CONFIG_SOURCE=platform
+PLATFORM_BASE_URL=http://172.25.100.189:8090
+PLATFORM_APP_ID=aibridge-anchnet
+PLATFORM_TENANT_ID=aibridge
+PLATFORM_SERVICE_TOKEN='sat.aibridge-anchnet.<tokenId>.<secret>'
+AIBRIDGE_CONFIG_SNAPSHOT=/var/lib/ai-bridge/config-snapshot.json
+
+# 审计（可选，不配则完全跳过）
+AIBRIDGE_DB_KIND=sqlite          # 或 postgres
+AIBRIDGE_DB_DSN=/var/lib/ai-bridge/audit.db
+
+# 部署拓扑（不变）
+AI_BRIDGE_ADDR=:8080
+AI_BRIDGE_CHAT_URL=http://127.0.0.1:9100/chat/turn
+```
+
+### 平台实际行为与契约的 5 处差异
+
+| # | 契约/文档说 | 平台实际 | 我们怎么处理 |
+|---|---|---|---|
+| 1 | 权限点 `module` 段 = 应用 id | 应用 id 是 `aibridge-anchnet`，但权限点是 `aibridge:config:read` | `PLATFORM_PERMISSION_PREFIX` 可配，默认跟随平台现状 |
+| 2 | `runtime.routes` 非必填 | 传 `null` 返回 **422** `invalid type: null, expected a sequence` | `Manifest.Normalize()` 把所有 nil 切片归一化成 `[]` |
+| 3 | 配置 `revision` 与事件 `revision` 同类型 | 配置里是**数字**(`1`)，事件里是**字符串**(`"13"`) | `flexibleString` 两种都接受 |
+| 4 | 契约 §8.1 示例有 `actor`/`traceId`，未标必填 | **两者都必填**：`events[0].actor: missing`、``missing field `traceId` `` | `Recorder` 自动补（系统调用 `system:<module>`）+ `Validate` 本地拦截 |
+| 5 | 事件是加速信号，TTL 兜底 | **ETag 不随配置变更递增** —— 带旧 ETag 恒返回 304 | 收到事件后强制全量拉取（`forceNext`），见下 |
+
+### ⚠️ 最需要注意的一条：ETag 不可信
+
+实测证据：
+
+```
+改配置前: revision=1, etag=W/"1", maxTrustLevel=act     (source=default)
+改配置后: revision=1, etag=W/"1", maxTrustLevel=assist  (source=tenant)
+
+带 If-None-Match: W/"1" → 304（尽管内容已变）
+```
+
+**后果**：如果只依赖 ETag + TTL，配置变更后**永远读不到新值**。
+
+**我们的处理**：`config.changed` 事件到达时设置 `forceNext`，
+下一次 `Load` 无视 TTL 与 ETag 强制全量拉取（一次性）。
+
+**这意味着**：事件长轮询从"可选加速"变成"配置更新的关键路径"。
+部署时必须确保长轮询能正常工作（检查 `/readyz` 与日志中的
+`config.changed received`）。
+
+### 两个隐蔽 bug（排查方向）
+
+这两个都是"日志看起来正常但实际没生效"，值得记住：
+
+| 症状 | 根因 | 特征 |
+|---|---|---|
+| `trust policy applied` 打印了，但值与平台不符 | `OnConfigChanged` 直接 `Load()`，**漏调 `NotifyChanged`** → 命中 TTL 缓存 | 必须对比平台真实值才能发现 |
+| 同一次变更出现两条 `trust policy applied` | `OnConfigChanged` 与 `watchConfig` 都做了 Load+apply | 第二条 `lowered=false clampedSessions=0` |
+
+### 验证过的完整链路
+
+| 能力 | 证据 |
+|---|---|
+| manifest 推送 | `action=app.manifest.publish revision=7` |
+| 激活 | `version=1.4.1 previous=1.4.0 revision=8` |
+| 配置读取 | `source=platform maxTrust=act`，快照 `revision=9` |
+| 事件长轮询 | `wait=5` → 5.15s → 204；改配置后收到 `config.changed revision=5` |
+| 信任度热替换（收紧） | `lowered=true clampedSessions=1`，前端收到 `trust.changed` |
+| 信任度热替换（放宽） | `lowered=false clampedSessions=0`，前端**不**收通知（不自动升权） |
+| 审计入链 | `delivered_at` 有值 `attempts=0`；重发进 `duplicates` |
+| 服务令牌写配置 | `403 INSUFFICIENT_PERMISSION` |
+| `/readyz` | `{"status":"ok","checks":[database,config]}` |
+
+### 仍待平台方确认
+
+- **i18n 资源如何提供** —— 契约 §9.4 说 `i18n` 段，但 manifest schema
+  无该字段（`additionalProperties: false`）。当前管理页 descriptor 的
+  `labelKey` 会回退显示原始 key（`admin.fields[].label` 是中文，可正常显示）
+- **权限点对账时机** —— activate 时还是平台启动时？
+- **ETag 不递增是否为预期**（见上文第 5 条）
