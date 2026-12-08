@@ -476,7 +476,9 @@ func TestNotifyChangedIsNonBlocking(t *testing.T) {
 //
 // 平台实测：配置响应里是数字（"revision":1），事件里是字符串
 // （"revision":"13"）。声明成 string 会让整条配置响应解码失败：
-//   json: cannot unmarshal number into Go struct field .revision of type string
+//
+//	json: cannot unmarshal number into Go struct field .revision of type string
+//
 // 这类"同一概念两种 JSON 类型"的 bug 很隐蔽 —— 单元测试用假数据时
 // 如果只测一种形态就发现不了，必须两种都测。
 func TestRevisionAcceptsNumberAndString(t *testing.T) {

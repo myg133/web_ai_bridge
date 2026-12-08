@@ -163,6 +163,17 @@ func (e *Event) Validate() error {
 	if e.OccurredAt.IsZero() {
 		return errEvent("occurredAt is required")
 	}
+	// actor.type 与 actor.userId 都必填（平台实测要求，缺了返回 422）
+	if e.Actor.Type == "" {
+		return errEvent("actor.type is required")
+	}
+	if e.Actor.UserID == "" {
+		return errEvent("actor.userId is required (system calls use system:<job>)")
+	}
+	// 平台要求 traceId 必填（实测 422 "missing field `traceId`"）
+	if e.TraceID == "" {
+		return errEvent("traceId is required")
+	}
 	return nil
 }
 

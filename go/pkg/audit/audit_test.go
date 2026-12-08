@@ -49,6 +49,7 @@ func sampleEvent() *Event {
 		Module:     "aibridge",
 		TenantID:   "qingchuan",
 		Actor:      Actor{Type: "user", UserID: "u1"},
+		TraceID:    "AIBTESTTRACE0001",
 		Action:     "run.kill",
 		Resource:   Resource{Type: "run", ID: "run-1"},
 		Result:     ResultSuccess,
@@ -533,4 +534,73 @@ func itoa(i int) string {
 		i /= 10
 	}
 	return string(b)
+}
+
+// TestValidateRequiresActorAndTrace 断言 actor.userId 与 traceId 必填。
+//
+// 实测平台对这两个字段的缺失返回 422：
+//
+//	events[0].actor: missing
+//	events[0]: missing field `traceId`
+//
+// 契约 §8.1 的示例里有它们，但没标必填 —— 平台实现更严格。
+// 如果不在这里拦住，事件会在投递阶段被拒并进死信（生产环境才发现）。
+func TestValidateRequiresActorAndTrace(t *testing.T) {
+	e := sampleEvent()
+	e.Actor.UserID = ""
+	if err := e.Validate(); err == nil {
+		t.Error("missing actor.userId should be rejected")
+	}
+
+	e = sampleEvent()
+	e.Actor.Type = ""
+	if err := e.Validate(); err == nil {
+		t.Error("missing actor.type should be rejected")
+	}
+
+	e = sampleEvent()
+	e.TraceID = ""
+	if err := e.Validate(); err == nil {
+		t.Error("missing traceId should be rejected")
+	}
+}
+
+// TestRecorderFillsSystemActor 断言系统调用自动补 actor.userId。
+func TestRecorderFillsSystemActor(t *testing.T) {
+	db := setup(t)
+	ctx := context.Background()
+
+	rec := NewRecorder(RecorderConfig{
+		DB: db, Module: "aibridge-anchnet", TenantID: "aibridge", Log: quietLog(),
+	})
+	rec.Record(ctx, EventSpec{
+		Action: "upstream.resync", ResourceType: "upstream", ResourceID: "all",
+		Result: ResultSuccess, ActorType: "system",
+		// 故意不填 ActorID —— 应由 Recorder 补成 system:<module>
+	})
+
+	pending, err := NewOutbox(db).Pending(ctx, 10)
+	if err != nil || len(pending) != 1 {
+		t.Fatalf("pending = %v err=%v", pending, err)
+	}
+	var stored Event
+	if err := json.Unmarshal(pending[0].Payload, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.Actor.UserID != "system:aibridge-anchnet" {
+		t.Fatalf("actor.userId = %q, want system:<module>", stored.Actor.UserID)
+	}
+	if stored.TraceID == "" {
+		t.Fatal("traceId must be auto-generated")
+	}
+}
+
+// TestRecorderDisabledWithoutDB 断言没配 DB 时是空操作（不 panic）。
+func TestRecorderDisabledWithoutDB(t *testing.T) {
+	rec := NewRecorder(RecorderConfig{Module: "m", TenantID: "t"})
+	if rec.Enabled() {
+		t.Fatal("should be disabled without DB")
+	}
+	// 空操作，不 panic
+	rec.Record(context.Background(), EventSpec{Action: "x"})
 }

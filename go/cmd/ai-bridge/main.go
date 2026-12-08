@@ -13,9 +13,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/aibridge/ai-bridge/go/pkg/audit"
 	"github.com/aibridge/ai-bridge/go/pkg/config"
 	"github.com/aibridge/ai-bridge/go/pkg/core"
 	"github.com/aibridge/ai-bridge/go/pkg/server"
+	"github.com/aibridge/ai-bridge/go/pkg/store"
+	"github.com/aibridge/ai-bridge/go/pkg/store/dialect"
+	"github.com/aibridge/ai-bridge/go/pkg/store/migrate"
 )
 
 func main() {
@@ -101,6 +105,40 @@ func main() {
 			names = append(names, u.Name)
 		}
 		log.Info("upstream mcp configured", "count", len(settings.UpstreamMCP), "names", names)
+	}
+
+	// 持久化 + 管理审计（可选）
+	//
+	// 未配 AIBRIDGE_DB_KIND 时完全跳过：审计是**旁路能力**，
+	// 不能因为没配数据库就让服务起不来。
+	auditRecorder, dbHandle, dbErr := setupAudit(log, settings)
+	if dbErr != nil {
+		// 配了 DB 但连不上/迁移失败 → 启动失败。
+		// 静默降级会让"以为有审计"变成"实际没有"，比直接失败更危险。
+		log.Error("audit setup failed", "err", dbErr)
+		os.Exit(1)
+	}
+	if auditRecorder != nil && auditRecorder.Enabled() {
+		cfg.AdminAudit = auditSink{rec: auditRecorder}
+		log.Info("admin audit enabled", "module", settings.AppID, "tenant", settings.TenantID)
+	}
+
+	// 就绪检查（/readyz）：与 /healthz 分开 ——
+	// liveness 只关心进程活着，readiness 关心依赖可用。
+	if dbHandle != nil {
+		cfg.ReadyChecks = append(cfg.ReadyChecks, server.ReadyCheck{
+			Name:  "database",
+			Check: func(ctx context.Context) error { return dbHandle.Ping(ctx) },
+		})
+	}
+	if cs, ok := src.(*config.CachedSource); ok {
+		cfg.ReadyChecks = append(cfg.ReadyChecks, server.ReadyCheck{
+			Name: "config",
+			Check: func(ctx context.Context) error {
+				_, err := cs.Load(ctx)
+				return err
+			},
+		})
 	}
 
 	srv := server.NewServer(log, cfg)
@@ -269,4 +307,89 @@ func startEventPoller(log *slog.Logger, cs *config.CachedSource, srv *server.Ser
 		},
 	})
 	go poller.Run(context.Background())
+}
+
+// auditSink 把 server.AdminEvent 转成 audit.EventSpec。
+//
+// 适配层放在 main：server 不依赖 pkg/audit，pkg/audit 不依赖 server。
+type auditSink struct{ rec *audit.Recorder }
+
+func (a auditSink) Record(ctx context.Context, ev server.AdminEvent) {
+	a.rec.Record(ctx, audit.EventSpec{
+		Action:       ev.Action,
+		ResourceType: ev.ResourceType,
+		ResourceID:   ev.ResourceID,
+		Result:       ev.Result,
+		ErrorCode:    ev.ErrorCode,
+		ActorType:    ev.ActorType,
+		ActorID:      ev.ActorID,
+		Before:       ev.Before,
+		After:        ev.After,
+		ChangedKeys:  ev.ChangedKeys,
+	})
+}
+
+// setupAudit 按需初始化数据库、跑迁移、启动投递器。
+//
+// 返回的 recorder 可能为 nil（未配置 DB）。
+// 返回的 db 用于 /readyz 检查。
+func setupAudit(log *slog.Logger, settings config.Settings) (*audit.Recorder, *store.DB, error) {
+	kind := strings.TrimSpace(os.Getenv("AIBRIDGE_DB_KIND"))
+	dsn := strings.TrimSpace(os.Getenv("AIBRIDGE_DB_DSN"))
+	if kind == "" && dsn == "" {
+		log.Info("audit disabled (AIBRIDGE_DB_KIND / AIBRIDGE_DB_DSN not set)")
+		return nil, nil, nil
+	}
+	if kind == "" || dsn == "" {
+		return nil, nil, fmt.Errorf(
+			"audit requires both AIBRIDGE_DB_KIND (sqlite|postgres) and AIBRIDGE_DB_DSN")
+	}
+
+	dbKind, err := dialect.ParseKind(kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	db, err := store.Open(context.Background(), store.Config{
+		Kind: dbKind, DSN: dsn, Log: log,
+	})
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// 建表（幂等）
+	runner, err := migrate.New(db, log, []migrate.Migrate{audit.Migration()})
+	if err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+	if _, err := runner.Up(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, nil, err
+	}
+
+	rec := audit.NewRecorder(audit.RecorderConfig{
+		DB:       db,
+		Module:   settings.AppID,
+		TenantID: settings.TenantID,
+		Log:      log,
+	})
+
+	// 投递器：只有配了平台地址与令牌才启动
+	baseURL := strings.TrimSpace(os.Getenv("PLATFORM_BASE_URL"))
+	token := strings.TrimSpace(os.Getenv("PLATFORM_SERVICE_TOKEN"))
+	if baseURL != "" && token != "" {
+		d := audit.NewDispatcher(audit.DispatcherConfig{
+			Outbox:  audit.NewOutbox(db),
+			BaseURL: baseURL,
+			Token:   token,
+			Log:     log,
+		})
+		go d.Run(context.Background(), 2*time.Second)
+		log.Info("audit dispatcher started", "endpoint", baseURL+"/api/audit/ingest")
+	} else {
+		log.Warn("audit dispatcher not started (missing PLATFORM_BASE_URL or SERVICE_TOKEN); " +
+			"events will accumulate in outbox")
+	}
+
+	return rec, db, nil
 }

@@ -47,6 +47,28 @@ type Config struct {
 	// 为空时不提供 /embed.js，接入方会收到 404 而不是空响应。
 	Assets Assets
 
+	// AdminAudit 接收**管理操作**的审计事件。
+	//
+	// 与 Auditor 的区别：
+	//   Auditor     工具调用 / 对话回合，**高频**（可能上千/分钟），
+	//               平台配额 600/分钟 —— 因此默认不进审计链
+	//   AdminAudit  管理动作（KillRun / 改配置 / 重同步上游），**低频**，
+	//               进平台审计链（audit.management 能力）
+	//
+	// 为 nil 时不做管理审计（独立部署或未配 DB）。
+	AdminAudit AdminEventSink
+
+	// ReadyChecks 是 /readyz 要检查的依赖。
+	//
+	// 与 /healthz 的区别（契约要求）：
+	//   /healthz  只报告进程活着，**不查依赖**
+	//   /readyz   查依赖是否就绪，失败返回 503 + 逐项结果
+	//
+	// 为什么分开：k8s 的 liveness 用 /healthz（进程挂了才重启），
+	// readiness 用 /readyz（依赖没就绪就不接流量）。混用会导致
+	// 平台抖动时把进程反复重启。
+	ReadyChecks []ReadyCheck
+
 	// UpstreamMCP 是外部 MCP 端点（后端业务系统）。
 	//
 	// 框架启动时拉取它们的 tools/list，按前缀注册成服务端工具，
@@ -96,6 +118,7 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
+	mux.HandleFunc("/readyz", readinessHandler(log, cfg.ReadyChecks))
 	srv := &Server{
 		log:      log,
 		cfg:      cfg,
@@ -118,6 +141,26 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 				return
 			}
 			counts := upstream.Sync(r.Context(), srv.log, srv.registry, cfg.UpstreamMCP)
+
+			// 管理事件进审计链（低频，不占平台配额）
+			if cfg.AdminAudit != nil {
+				before := map[string]any{"upstreams": upstreamNames(cfg.UpstreamMCP)}
+				after := map[string]any{}
+				for name, n := range counts {
+					after[name] = n
+				}
+				cfg.AdminAudit.Record(r.Context(), AdminEvent{
+					Action:       "upstream.resync",
+					ResourceType: "upstream",
+					ResourceID:   "all",
+					Result:       AdminResultSuccess,
+					ActorType:    "system",
+					Before:       before,
+					After:        after,
+					ChangedKeys:  []string{"tools"},
+				})
+			}
+
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"synced": counts})
 		})
@@ -150,3 +193,109 @@ func (s *Server) Hub() *Hub { return s.hub }
 
 // Handler 返回 HTTP 处理器。
 func (s *Server) Handler() http.Handler { return s.mux }
+
+// AdminEventSink 接收管理事件。
+//
+// 接口定义在 server 侧、实现在 main 侧：server 不应该依赖 pkg/store/pkg/audit
+// （那会把数据库耦合进 IO 层）。
+//
+// 实现方负责：脱敏 before/after、生成全局唯一 eventId、写 outbox。
+type AdminEventSink interface {
+	Record(ctx context.Context, ev AdminEvent)
+}
+
+// AdminEvent 是一次管理操作。
+type AdminEvent struct {
+	// Action 形如 `<resource>.<verb>`，如 "upstream.resync"。
+	Action string
+	// ResourceType 是被操作对象的类型，如 "upstream"。
+	ResourceType string
+	// ResourceID 是被操作对象的标识。
+	ResourceID string
+	// Result 是 "success" 或 "failure"。
+	Result string
+	// ErrorCode 在 Result=failure 时填写。
+	ErrorCode string
+	// ActorType 通常是 "system"（运维脚本 / 平台调用）。
+	ActorType string
+	// ActorID 是可选的调用者标识。
+	ActorID string
+	// Before / After 是变更前后快照。**实现方必须脱敏**。
+	Before map[string]any
+	After  map[string]any
+	// ChangedKeys 是被修改的键。
+	ChangedKeys []string
+}
+
+// 结果常量。
+const (
+	AdminResultSuccess = "success"
+	AdminResultFailure = "failure"
+)
+
+// ReadyCheck 是一个就绪检查项。
+type ReadyCheck struct {
+	// Name 是检查项名称（出现在 /readyz 响应里）。
+	Name string
+	// Check 返回 nil 表示就绪。ctx 带短超时（单次检查不应阻塞就绪判断）。
+	Check func(ctx context.Context) error
+}
+
+// readyCheckTimeout 是单次检查的超时。
+//
+// 就绪探测必须是**快**的：k8s 默认 periodSeconds=10、timeoutSeconds=1。
+// 依赖检查慢于这个值会导致探针本身变成故障源。
+const readyCheckTimeout = 2 * time.Second
+
+// readinessHandler 返回 /readyz 的处理器。
+//
+// 响应形态：
+//
+//	全部就绪  200 {"status":"ok","checks":[...]}
+//	任一失败  503 {"status":"fail","checks":[{name,ok,error}]}
+//
+// 503 是契约通用组测试项 #7 的硬要求（依赖断开时返回 503）。
+func readinessHandler(log *slog.Logger, checks []ReadyCheck) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		type result struct {
+			Name  string `json:"name"`
+			OK    bool   `json:"ok"`
+			Error string `json:"error,omitempty"`
+		}
+		results := make([]result, 0, len(checks))
+		allOK := true
+
+		for _, c := range checks {
+			ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
+			err := c.Check(ctx)
+			cancel()
+
+			res := result{Name: c.Name, OK: err == nil}
+			if err != nil {
+				res.Error = err.Error()
+				allOK = false
+				log.Debug("readiness check failed", "check", c.Name, "err", err)
+			}
+			results = append(results, res)
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		status := http.StatusOK
+		body := map[string]any{"status": "ok", "checks": results}
+		if !allOK {
+			status = http.StatusServiceUnavailable
+			body["status"] = "fail"
+		}
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(body)
+	}
+}
+
+// upstreamNames 取上游名称列表（审计 before 快照用）。
+func upstreamNames(specs []upstream.Spec) []string {
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.Name)
+	}
+	return out
+}
