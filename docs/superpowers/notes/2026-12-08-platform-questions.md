@@ -1,8 +1,7 @@
-# 需平台方确认的问题清单（v3，2026-12-08 更新）
+# 需平台方确认的问题清单（v4，2026-12-08 晚更新）
 
-> **状态**：契约已二次更新（2026-12-08 修订），我方 P0 反馈**全部被采纳**。
-> 已用 `tools/check-contract.sh` 确认本地 pin 与平台一致（0 变化）。
-> 剩余仅 1 项文档级不一致（见下）。
+> **状态**：契约（文档）与平台（实现）都已对齐我方 P0 反馈。
+> 剩余仅 2 项小问题（openapi 类型标注、缺版本发现端点），不阻塞接入。
 
 > 契约已改为平台侧托管：`/contracts/external-module/v1/`（含 JSON 索引与全部文件）
 > 索引端点：`GET /contracts/external-module/v1/` → `{version, contract, baseUrl, files[{path,sha256,size}]}`
@@ -35,30 +34,80 @@
 
 ---
 
-## 🟡 仅剩 1 项：openapi 的 revision 类型仍是 string
+## 🟡 剩余 2 项小问题（不阻塞）
 
-**契约正文**（v1.md §8.4 + §9.6）明确：
+### A. openapi 的 revision 类型仍是 string
+
+**契约正文**（v1.md §8.4 / §9.6）明确：
 
 > 审计事件里的 `revision` 是**不透明字符串**……它与 §9.6 配置读响应里的**整数**
 > `revision` 不是同一类型。
 
-**但 openapi 没同步**：
+**但 openapi 仍写着 string**（sha 未变，仍是 `84891d59…`）：
 
 ```yaml
 # openapi/platform-api.openapi.yaml:231-233
 required: [revision, items]
 properties:
-  revision: { type: string, example: 't:42' }    ← 说 string，实际是 integer
+  revision: { type: string, example: 't:42' }    ← 实际是 integer
 ```
 
-**影响**：按 openapi 生成客户端代码的人会得到 `string` 类型，然后解析配置响应失败
-（`cannot unmarshal number into Go struct field .revision of type string`）。
-我方改用宽容解析（number/string 都收）绕过了，但这是文档级陷阱。
+**实测确认**平台返回整数：`{"revision": 0, "etag": "...", "items": [...]}`。
 
-**请求**：把 openapi 的 `revision` 改为 `type: integer`（配置读接口），
-或在 schema 里写明"integer，示例 42"。
+**影响**：按 openapi 生成客户端代码会得到 `string`，解析时失败
+（我方踩过：`cannot unmarshal number into Go struct field .revision of type string`）。
+我方已用宽容解析绕过。
+
+**请求**：openapi 里配置读接口的 `revision` 改为 `type: integer`。
+
+### B. 缺契约版本发现端点
+
+平台目前只有 `/contracts/external-module/v1/` 是 JSON 索引。
+其他路径（`/v2/`、`/latest/`、`/contracts/external-module/`）全被 SPA catch-all
+接管，返回 `index.html` 且 HTTP 200。
+
+**后果**：接入方无法程序化判断"平台当前分发的是哪个版本"，升级只能人工比对。
+
+**请求**：提供 `GET /contracts/external-module/index.json`，返回类似：
+
+```json
+{
+  "contract": "external-module-integration",
+  "stable": "v1",
+  "versions": [
+    { "version": "v1", "index": "/contracts/external-module/v1/", "releasedAt": "2026-12-08" }
+  ]
+}
+```
+
+这样 `tools/check-contract.sh` 就能自动发现新版本（现在必须人工传 `--version v2`）。
 
 ---
+
+## ✅ 最新一轮实现对齐验证（2026-12-08 晚）
+
+你说"改的是实现，参数已加到 body 里"——实测确认：
+
+```json
+GET /api/config/apps/aibridge-anchnet?scope=effective&tenantId=aibridge
+{
+  "etag": "W/\"4dd1f07f039b0d7f\"",     ← 现在在 body 里（契约示例要求的字段）
+  "items": [ ... ],
+  "revision": 0                          ← 整数
+}
+```
+
+验证行为：
+
+| 动作 | 结果 |
+|---|---|
+| 用 body 的 etag 作 `If-None-Match` | `304` ✅ |
+| 用错误 etag（`W/"deadbeef"`） | `200` + 完整内容 ✅ |
+
+**revision 是 0** —— 说明平台进程重启过，印证契约「revision 是进程内计数、
+重启归零、不可跨重启比较」。我方实现只把它当诊断记录，不做比较 ✅。
+
+**我方无需改代码**：解析已按"优先 body、回退 header"实现，两种形态都兼容。
 
 ## （历史）P0 问题，已在契约修订中解决
 
