@@ -192,3 +192,37 @@ func TestAdminAuditReceivesResyncEvent(t *testing.T) {
 type adminSinkFunc func(context.Context, AdminEvent)
 
 func (f adminSinkFunc) Record(ctx context.Context, ev AdminEvent) { f(ctx, ev) }
+
+// TestAdminAuditActionsAvoidReservedPrefix 断言框架侧的管理 action
+// 也不使用平台保留的 domain 前缀。
+//
+// 契约 §8.1：保留前缀 app/audit/config/iam/key/login/logout/mfa/notify/
+// oauth/org/rbac/sso/storage/tenant/user 不得用于外部事件，
+// 否则 422 AUDIT_ACTION_RESERVED（实测确认）。
+//
+// 注意：上报层会拼成 `<module>.<domain>.<verb>`，所以这里检查的是
+// 框架传给 sink 的 `<domain>.<verb>` 部分的 domain 段。
+func TestAdminAuditActionsAvoidReservedPrefix(t *testing.T) {
+	reserved := map[string]bool{
+		"app": true, "audit": true, "config": true, "iam": true, "key": true,
+		"login": true, "logout": true, "mfa": true, "notify": true, "oauth": true,
+		"org": true, "rbac": true, "sso": true, "storage": true,
+		"tenant": true, "user": true,
+	}
+	// 框架目前唯一的管理 action
+	for _, action := range []string{"upstream.resync"} {
+		dot := -1
+		for i := 0; i < len(action); i++ {
+			if action[i] == '.' {
+				dot = i
+				break
+			}
+		}
+		if dot <= 0 {
+			t.Fatalf("action %q must be `<domain>.<verb>`", action)
+		}
+		if reserved[action[:dot]] {
+			t.Errorf("action %q uses platform-reserved domain %q", action, action[:dot])
+		}
+	}
+}

@@ -398,3 +398,41 @@ func TestUpdateConfigRecordsAudit(t *testing.T) {
 		t.Fatalf("after.maxConcurrentTotal = %v, want 7", ev.After["maxConcurrentTotal"])
 	}
 }
+
+// TestAuditActionsUseNonReservedDomain 断言审计 action 的 domain 段
+// 不使用平台保留前缀。
+//
+// 契约 §8.1：外部事件与平台事件同表，靠 action 前缀区分来源。
+// 使用保留前缀 → 422 AUDIT_ACTION_RESERVED（实测确认）。
+// 平台保留：app/audit/config/iam/key/login/logout/mfa/notify/oauth/
+//
+//	org/rbac/sso/storage/tenant/user
+func TestAuditActionsUseNonReservedDomain(t *testing.T) {
+	reserved := map[string]bool{
+		"app": true, "audit": true, "config": true, "iam": true, "key": true,
+		"login": true, "logout": true, "mfa": true, "notify": true, "oauth": true,
+		"org": true, "rbac": true, "sso": true, "storage": true,
+		"tenant": true, "user": true,
+	}
+	for _, action := range []string{AudDomainRunKill, AudDomainLimitsUpdate} {
+		domain, rest, ok := cut(action, ".")
+		if !ok {
+			t.Fatalf("action %q must be `<domain>.<verb>`", action)
+		}
+		if reserved[domain] {
+			t.Errorf("action %q uses platform-reserved domain %q", action, domain)
+		}
+		if rest == "" {
+			t.Errorf("action %q has empty verb", action)
+		}
+	}
+}
+
+func cut(s, sep string) (before, after string, found bool) {
+	for i := 0; i+len(sep) <= len(s); i++ {
+		if s[i:i+len(sep)] == sep {
+			return s[:i], s[i+len(sep):], true
+		}
+	}
+	return s, "", false
+}

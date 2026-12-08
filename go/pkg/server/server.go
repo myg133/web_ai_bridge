@@ -150,6 +150,8 @@ func NewServer(log *slog.Logger, cfg Config) *Server {
 					after[name] = n
 				}
 				cfg.AdminAudit.Record(r.Context(), AdminEvent{
+					// 只写 `<domain>.<verb>`；上报层会拼成
+					// `<module>.<domain>.<verb>`（契约 §8.1 要求三段）。
 					Action:       "upstream.resync",
 					ResourceType: "upstream",
 					ResourceID:   "all",
@@ -206,7 +208,14 @@ type AdminEventSink interface {
 
 // AdminEvent 是一次管理操作。
 type AdminEvent struct {
-	// Action 形如 `<resource>.<verb>`，如 "upstream.resync"。
+	// Action 只写 `<domain>.<verb>`，如 "upstream.resync"。
+	//
+	// 上报实现负责拼成契约要求的三段 `<module>.<domain>.<verb>` ——
+	// server 层不知道 module（那是部署配置），拼前缀是 sink 的职责。
+	//
+	// ⚠️ domain 不得使用平台保留前缀（app/audit/config/iam/key/login/logout/
+	// mfa/notify/oauth/org/rbac/sso/storage/tenant/user），否则 422
+	// AUDIT_ACTION_RESERVED。
 	Action string
 	// ResourceType 是被操作对象的类型，如 "upstream"。
 	ResourceType string

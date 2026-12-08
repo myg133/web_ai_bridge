@@ -3,14 +3,14 @@
   "version": "v1",
   "source": "http://172.25.100.189:8090/contracts/external-module/v1",
   "indexEndpoint": "/contracts/external-module/v1/",
-  "pinnedAt": "2026-12-08",
+  "pinnedAt": "2026-12-09",
   "note": [
     "checklist A1 要求仓库记录 pin，与 contracts.lock 一致。",
     "契约由平台托管（JSON 索引含 sha256），用 tools/check-contract.sh 检测更新。",
     "本文件只记录元数据与哈希，不存契约正文（正文随平台演进，避免本地副本过期误导）。"
   ],
   "files": {
-    "CHANGELOG.md": "85b7f4467b0e6b81621e29605d05fb499b322d1df9cfdfd7bded3ec2a7bb15bf",
+    "CHANGELOG.md": "816d30ddcf2aa19a433c9bd259cc81ad7b7623c9c27c6a3f0c13aba1a059e40a",
     "FILE-MAP.md": "40476ab49f9d096fdfd24c0ba81b1823e25b4075a6d2a56975dc717aa1e9bfb1",
     "INTEGRATION-GUIDE.md": "f448460d10fcbf731a997eef2a61ad971f31306c15429b22ecee4c65fcde2600",
     "checklist.md": "df140a70044fe932bf439f895aa4fdee3b1229a562dc5d7cda11a9fccb7e15a4",
@@ -39,7 +39,7 @@
     "schema/problem.schema.json": "ee846bff1eb91039e80b4fcdb451e50b50dcb475c2ff1717e6cbe72e3f1c31ff",
     "scripts/check-examples.py": "d10b5549556ed53c576b8cb5884f2738e4f4c095bc30490424eef7f270749d99",
     "scripts/package.sh": "06f62585c097e87570f96b22f3e6744b6b2000ae4f1c169ba0484fff3704663b",
-    "v1.md": "c2028270a28b0015a6df081085cd827f44bf0cbb20cb7eef32cadc3cdf3ebcb6"
+    "v1.md": "85a4292606e476fc9685c5b1e1eae49b9f93eeffb09f0e02d2690887e27e1b2a"
   },
   "baseUrl": "/contracts/external-module/v1",
   "apiVersion": "1.0.0"

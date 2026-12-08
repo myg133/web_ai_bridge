@@ -268,11 +268,17 @@ func toRouteConfigs(in []config.UpstreamRoute) []agentcfg.RouteConfig {
 }
 
 // auditAdapter 把 admin.AdminAuditEvent 转成 audit.EventSpec。
-type auditAdapter struct{ rec *audit.Recorder }
+//
+// 职责之一：把两段 action（`run.kill`）拼成契约要求的三段
+// （`<module>.run.kill`）。admin 层不需要知道 module。
+type auditAdapter struct {
+	rec    *audit.Recorder
+	module string
+}
 
 func (a *auditAdapter) Record(ctx context.Context, ev admin.AdminAuditEvent) {
 	a.rec.Record(ctx, audit.EventSpec{
-		Action:       ev.Action,
+		Action:       a.module + "." + ev.Action,
 		ResourceType: ev.ResourceType,
 		ResourceID:   ev.ResourceID,
 		Result:       ev.Result,
@@ -354,5 +360,5 @@ func setupAudit(log *slog.Logger, cfg config.AuditConfig) admin.AdminAuditor {
 			"events will accumulate in outbox")
 	}
 
-	return &auditAdapter{rec: rec}
+	return &auditAdapter{rec: rec, module: cfg.Module}
 }

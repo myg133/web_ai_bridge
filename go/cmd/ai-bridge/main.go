@@ -119,7 +119,7 @@ func main() {
 		os.Exit(1)
 	}
 	if auditRecorder != nil && auditRecorder.Enabled() {
-		cfg.AdminAudit = auditSink{rec: auditRecorder}
+		cfg.AdminAudit = auditSink{rec: auditRecorder, module: settings.AppID}
 		log.Info("admin audit enabled", "module", settings.AppID, "tenant", settings.TenantID)
 	}
 
@@ -314,11 +314,16 @@ func startEventPoller(log *slog.Logger, cs *config.CachedSource, srv *server.Ser
 // auditSink 把 server.AdminEvent 转成 audit.EventSpec。
 //
 // 适配层放在 main：server 不依赖 pkg/audit，pkg/audit 不依赖 server。
-type auditSink struct{ rec *audit.Recorder }
+type auditSink struct {
+	rec    *audit.Recorder
+	module string
+}
 
 func (a auditSink) Record(ctx context.Context, ev server.AdminEvent) {
 	a.rec.Record(ctx, audit.EventSpec{
-		Action:       ev.Action,
+		// 拼成契约要求的三段 `<module>.<domain>.<verb>`：
+		// 平台审计表没有「来源模块」列，靠前缀区分来源（§8.1）。
+		Action:       a.module + "." + ev.Action,
 		ResourceType: ev.ResourceType,
 		ResourceID:   ev.ResourceID,
 		Result:       ev.Result,

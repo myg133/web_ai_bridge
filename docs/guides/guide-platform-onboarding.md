@@ -395,29 +395,68 @@ audit:
   # service_token_env: PLATFORM_SERVICE_TOKEN
 ```
 
-### ⚠️ 不要占用平台保留的 action
+### ⚠️ action 必须三段且避开保留前缀（契约 2026-12-09 修订）
 
-契约 §8.4 把两个 action 保留给平台自己：
+**格式**：`<module>.<domain>.<verb>`（如 `aibridge-anchnet.run.kill`）
 
-| action | 含义 | resource.type |
+**为什么必须带 module 前缀**（契约原文）：
+
+> 平台自己的审计事件与外部事件写进**同一张表**，表里没有「来源模块」列 ——
+> 不设保留点的话，外部模块上报 `iam.login.succeeded` 就能冒充平台登录事件。
+
+**保留前缀**（外部不得使用，用了 → **422 `AUDIT_ACTION_RESERVED`**）：
+
+```text
+app.  audit.  config.  iam.  key.  login.  logout.  mfa.
+notify.  oauth.  org.  rbac.  sso.  storage.  tenant.  user.
+```
+
+我方 action（domain 段都不在保留列表内）：
+
+| 出处 | domain.verb | 实际上报的 action |
 |---|---|---|
-| `config.update` | 系统级配置写入 | `app` |
-| `user.config.update` | 用户级配置写入 | `user-preference` |
+| 框架 `upstream/resync` | `upstream.resync` | `aibridge-anchnet.upstream.resync` |
+| sidecar `KillRun` | `run.kill` | `aibridge-anchnet.run.kill` |
+| sidecar `UpdateConfig` | `limits.update` | `aibridge-anchnet.limits.update` |
 
-我方管理操作的 action 命名（**刻意避开上面两个**）：
+**实现分层**：admin / server 层只写 `<domain>.<verb>`，**前缀由上报层拼**
+（只有 sink/adapter 知道 module）。这样两层职责清晰。
 
-| 出处 | action | resource.type |
-|---|---|---|
-| 框架 `upstream/resync` | `upstream.resync` | `upstream` |
-| sidecar `KillRun` | `run.kill` | `run` |
-| sidecar `UpdateConfig` | `limits.update` | `limits` |
+**实测（2026-12-09）**：
 
-> 早期 sidecar 用的是 `config.update`（与平台保留名撞车），
-> 会让平台审计页按 action 归类时把「调整并发上限」和「平台改配置」混在一起。
-> 已改为 `limits.update` 并实测可被平台接受。
+| 发送的 action | 结果 |
+|---|---|
+| `run.kill`（两段） | accepted（平台宽容，但**不合规范**） |
+| `config.update` | **REJECTED** `AUDIT_ACTION_RESERVED` |
+| `aibridge-anchnet.run.kill` | accepted ✅ |
+
+> 早期我方用 `config.update`（撞保留前缀），幸好提前改成 `limits.update`；
+> 但当时还是两段，现已补上 module 前缀。
 >
 > 另外：审计事件的 `errorCode` **不需要**在 manifest 的 `errorCodes` 里注册 ——
 > 那个注册要求只针对 HTTP 响应（ProblemDetails）。
+
+### 最小信封：只有 5 个必填字段（契约 2026-12-09 修订）
+
+| 必填 | `eventId` / `occurredAt` / `module` / `tenantId` / `action` |
+|---|---|
+
+其余全部可选，平台补默认：
+
+| 字段 | 缺省 |
+|---|---|
+| `actor` | `system` / `system:<module>` |
+| `resource` | `{type:"unknown", id:""}` |
+| `result` | `success` |
+| `traceId` | 用 `eventId` |
+| `errorCode` | `result=failure` 时**必填**（否则 422 `AUDIT_ERROR_CODE_MISSING`） |
+
+**新增 `payload`**（任意 JSON 对象）：平台只存不解析，落库到 `after._payload`。
+业务细节（耗时、上游响应码、变更摘要）应放这里，**不要**为塞进 `before/after`
+而扭曲其「变更前后」的语义。同样受敏感键约束。
+
+我方当前仍显式传 `actor`/`resource`/`result`/`traceId`（更明确，且旧客户端兼容），
+不需要改。
 
 ### 为什么两个进程各持独立 outbox
 

@@ -63,19 +63,28 @@ const (
 	AuditFailure = "failure"
 )
 
-// 审计 action 常量（`<resource>.<verb>`，契约 §8.1）。
+// 审计 action 常量 —— 只写 `<domain>.<verb>` 两段。
 //
-// ⚠️ **平台保留的 action 不要占用**：
-//   - `config.update`      系统级配置写入（§8.4，resource.type = app）
-//   - `user.config.update` 用户级配置写入（§8.4，resource.type = user-preference）
+// 完整 action 由上报层拼成 `<module>.<domain>.<verb>`（契约 §8.1）：
 //
-// 占用同名会让平台审计页按 action 归类时把两类事件混在一起。
-// 本 sidecar 的管理操作因此用独立的资源名（`run.*` / `limits.*`）。
+//	> 外部模块的 action 请用 `<module>.<domain>.<verb>`（如 aibridge.site.update）
+//
+// 为什么要拼前缀（契约原文）：
+//
+//	> 平台自己的审计事件与外部事件写进**同一张表**，表里没有「来源模块」列 ——
+//	> 不设保留点的话，外部模块上报 iam.login.succeeded 就能冒充平台登录事件。
+//
+// ⚠️ **保留前缀**（外部不得使用，用了 → 422 `AUDIT_ACTION_RESERVED`）：
+//
+//	app. audit. config. iam. key. login. logout. mfa.
+//	notify. oauth. org. rbac. sso. storage. tenant. user.
+//
+// 本 sidecar 用 `run` / `limits` 作 domain，都不在保留列表内。
 const (
-	// AudActionRunKill 对应 gRPC KillRun。
-	AudActionRunKill = "run.kill"
-	// AudActionLimitsUpdate 对应 gRPC UpdateConfig（并发/超时限制）。
-	AudActionLimitsUpdate = "limits.update"
+	// AudDomainRunKill 对应 gRPC KillRun。
+	AudDomainRunKill = "run.kill"
+	// AudDomainLimitsUpdate 对应 gRPC UpdateConfig（并发/超时限制）。
+	AudDomainLimitsUpdate = "limits.update"
 )
 
 // Options 是构造 Server 的参数。
@@ -208,7 +217,7 @@ func (s *Server) KillRun(ctx context.Context, req *pb.KillRunRequest) (*pb.KillR
 			res, code = AuditFailure, "RUN_NOT_FOUND_OR_FINISHED"
 		}
 		s.auditor.Record(ctx, AdminAuditEvent{
-			Action:       AudActionRunKill,
+			Action:       AudDomainRunKill,
 			ResourceType: "run",
 			ResourceID:   id,
 			Result:       res,
@@ -235,7 +244,7 @@ func (s *Server) UpdateConfig(ctx context.Context, req *pb.UpdateConfigRequest) 
 		//（resource.type = app）。复用同名会让平台审计页按 action 归类时
 		// 把"sidecar 调并发上限"与"平台改配置"混在一起。
 		s.auditor.Record(ctx, AdminAuditEvent{
-			Action:       AudActionLimitsUpdate,
+			Action:       AudDomainLimitsUpdate,
 			ResourceType: "limits",
 			ResourceID:   "default",
 			Result:       AuditSuccess,
