@@ -29,6 +29,7 @@ js/            浏览器 SDK（TypeScript）
   packages/react/  <AiTool> / <AiBridgeProvider> / <AiChatPanel>（形态 A）
   packages/svelte/ Svelte 4/5：connect() / createAiStore() / <AiTool>
   packages/vue/    Vue 3：useAiBridge() / useAiTrust() / <AiTool>
+  packages/devtools/ 开发期可视化编辑 + 提示词生成（生产自动剔除）
 python/        Python 参考实现（McpClient + ChatHandler，零三方依赖）
 protocol/      跨语言契约（JSON Schema + WS 消息表）
 docs/          设计文档与实现计划

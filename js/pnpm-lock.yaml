@@ -24,6 +24,21 @@ importers:
         specifier: ^2.1.0
         version: 2.1.9(@types/node@26.6.11)(jsdom@25.0.1)
 
+  packages/devtools:
+    devDependencies:
+      jsdom:
+        specifier: ^25.0.0
+        version: 25.0.1
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+      vite:
+        specifier: ^5.0.0
+        version: 5.4.21(@types/node@26.6.11)
+      vitest:
+        specifier: ^2.1.0
+        version: 2.1.9(@types/node@26.6.11)(jsdom@25.0.1)
+
   packages/dom:
     dependencies:
       '@ai-bridge/core':
