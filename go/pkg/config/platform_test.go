@@ -29,6 +29,8 @@ type fakeCfgPlatform struct {
 	hits     atomic.Int32
 	// respectETag 为 true 时，带匹配的 If-None-Match 返回 304
 	respectETag bool
+	// rawBody 非空时直接返回它（模拟真实响应形状，如数字 revision）
+	rawBody string
 }
 
 func (f *fakeCfgPlatform) server(t *testing.T) *httptest.Server {
@@ -67,6 +69,10 @@ func (f *fakeCfgPlatform) server(t *testing.T) *httptest.Server {
 			w.Header().Set("ETag", f.etag)
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if f.rawBody != "" {
+			_, _ = w.Write([]byte(f.rawBody))
+			return
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"revision": f.revision, "items": items,
 		})
@@ -463,5 +469,62 @@ func TestNotifyChangedIsNonBlocking(t *testing.T) {
 	case <-done:
 	case <-time.After(time.Second):
 		t.Fatal("NotifyChanged must not block when channel is full")
+	}
+}
+
+// TestRevisionAcceptsNumberAndString 断言 revision 同时接受数字与字符串。
+//
+// 平台实测：配置响应里是数字（"revision":1），事件里是字符串
+// （"revision":"13"）。声明成 string 会让整条配置响应解码失败：
+//   json: cannot unmarshal number into Go struct field .revision of type string
+// 这类"同一概念两种 JSON 类型"的 bug 很隐蔽 —— 单元测试用假数据时
+// 如果只测一种形态就发现不了，必须两种都测。
+func TestRevisionAcceptsNumberAndString(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+		want string
+	}{
+		{"number", `{"revision":1,"items":[]}`, "1"},
+		{"string", `{"revision":"13","items":[]}`, "13"},
+		{"large number", `{"revision":9876543210,"items":[]}`, "9876543210"},
+		{"null", `{"revision":null,"items":[]}`, ""},
+	}
+	for _, c := range cases {
+		var parsed struct {
+			Revision flexibleString `json:"revision"`
+			Items    []configItem   `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(c.body), &parsed); err != nil {
+			t.Errorf("%s: unmarshal failed: %v", c.name, err)
+			continue
+		}
+		if string(parsed.Revision) != c.want {
+			t.Errorf("%s: revision = %q, want %q", c.name, parsed.Revision, c.want)
+		}
+	}
+}
+
+// TestPlatformReadsNumericRevision 断言平台返回数字 revision 时整条配置能读出。
+//
+// 这是集成级的回归测试：假平台模拟真实响应形状（数字 revision）。
+func TestPlatformReadsNumericRevision(t *testing.T) {
+	f := &fakeCfgPlatform{
+		items:    map[string]any{ConfigKey("aibridge", SuffixMaxTrustLevel): "act"},
+		revision: "1",
+		rawBody: `{"revision":1,"items":[{"key":"app.aibridge.maxTrustLevel",` +
+			`"value":"act","source":"default"}]}`,
+	}
+	p := newPlatform(t, f)
+
+	s, err := p.Load(context.Background())
+	if err != nil {
+		t.Fatalf("numeric revision must decode: %v", err)
+	}
+	if s.MaxTrustLevel != core.TrustAct {
+		t.Fatalf("maxTrust = %v", s.MaxTrustLevel)
+	}
+	if p.Revision() != "1" {
+		t.Fatalf("revision = %q, want \"1\"", p.Revision())
 	}
 }

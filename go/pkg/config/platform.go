@@ -240,15 +240,20 @@ func (p *PlatformSource) fetch(ctx context.Context, etag string) (
 			strings.TrimSpace(string(raw)))
 	}
 
+	// revision 的类型必须宽容：平台实测返回**数字**（`"revision":1`），
+	// 而事件里的 revision 是**字符串**（`"revision":"13"`）。
+	// 声明成 string 会导致整条响应解码失败
+	// （实测：json: cannot unmarshal number into Go struct field
+	//  .revision of type string）—— 与之前 Inbound.TrustLevel 同类问题。
 	var parsed struct {
-		Revision string       `json:"revision"`
-		Items    []configItem `json:"items"`
+		Revision flexibleString `json:"revision"`
+		Items    []configItem   `json:"items"`
 	}
 	if derr := json.NewDecoder(resp.Body).Decode(&parsed); derr != nil {
 		return nil, "", "", ttl, false, fmt.Errorf("config: decode: %w", derr)
 	}
 
-	return parsed.Items, parsed.Revision, resp.Header.Get("ETag"),
+	return parsed.Items, string(parsed.Revision), resp.Header.Get("ETag"),
 		p.parseTTL(resp.Header), false, nil
 }
 
@@ -355,5 +360,32 @@ func parseStringList(raw json.RawMessage) []string {
 	if err := json.Unmarshal(raw, &one); err == nil && one != "" {
 		return []string{one}
 	}
+	return nil
+}
+
+// flexibleString 同时接受 JSON 字符串与数字。
+//
+// 为什么需要：同一概念在不同端点用了不同 JSON 类型 ——
+// 配置响应里 revision 是数字（`"revision":1`），
+// 事件里是字符串（`"revision":"13"`）。
+// 写死任一类型都会在另一处解不出来。
+type flexibleString string
+
+func (f *flexibleString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if len(b) == 0 || string(b) == "null" {
+		*f = ""
+		return nil
+	}
+	if b[0] == '"' {
+		var s string
+		if err := json.Unmarshal(b, &s); err != nil {
+			return err
+		}
+		*f = flexibleString(s)
+		return nil
+	}
+	// 数字：保留原文（避免 1 → 1.0 这种浮点转换）
+	*f = flexibleString(string(b))
 	return nil
 }

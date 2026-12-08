@@ -26,8 +26,9 @@ import "github.com/aibridge/ai-bridge/go/pkg/config"
 // upstreamMCP 也暂留环境变量：它是数组+对象的复杂结构，
 // 契约的 schema 子集（深度≤4、不支持 oneOf）能否表达需要实测，
 // 且它是运维配置而非业务策略。
-func AIBridge(appID, baseURL, version string) *Manifest {
+func AIBridge(appID, baseURL, version, permPrefix string) *Manifest {
 	appID = config.ResolveAppID(appID)
+	permPrefix = config.ResolvePermissionPrefix(permPrefix)
 	return &Manifest{
 		ID:      appID,
 		Name:    "AI Bridge",
@@ -41,32 +42,44 @@ func AIBridge(appID, baseURL, version string) *Manifest {
 			CapAuditManagement,
 		},
 		Permissions: []Permission{
-			{Code: config.Permission(appID, "config", "read"), Name: "查看 AI 助手设置", Type: "menu"},
-			{Code: config.Permission(appID, "config", "write"), Name: "修改 AI 助手设置", Type: "button"},
+			{Code: config.Permission(permPrefix, "config", "read"), Name: "查看 AI 助手设置", Type: "menu"},
+			{Code: config.Permission(permPrefix, "config", "write"), Name: "修改 AI 助手设置", Type: "button"},
 		},
 		Menus: []Menu{
 			{
 				Label: "AI 助手设置",
 				Icon:  "sparkle",
 				Route: "/admin/apps/" + appID + "/settings",
-				Perm:  config.Permission(appID, "config", "read"),
+				Perm:  config.Permission(permPrefix, "config", "read"),
 			},
 		},
 		Dependencies: []string{},
 		Config:       configSpec(appID),
 		Runtime: Runtime{
-			Kind:          "remote",
-			BaseURL:       baseURL,
-			HealthPath:    "/healthz",
-			ReadyPath:     "/readyz",
-			Contract:      "1.0",
-			Reachability:  "outbound-only", // 平台无入站签名，我们只做出站调用
+			Kind:       "remote",
+			BaseURL:    baseURL,
+			HealthPath: "/healthz",
+			ReadyPath:  "/readyz",
+			Contract:   "1.0",
+			// 平台当前没有入站签名链路（INTEGRATION-GUIDE §12），
+			// 我方不暴露任何端点。必须声明 outbound-only ——
+			// 写成 bidirectional 会让平台尝试推 webhook 与拉 proxy，
+			// 全部失败并进死信。
+			Reachability:  "outbound-only",
 			EventDelivery: "long-poll",
 			BusinessPath:  "none",
-			Routes:        nil, // 不暴露任何 /api/aibridge/* 端点
+			// 必须用空切片而非 nil：Go 的 nil slice 序列化成 null，
+			// 平台反序列化要求 sequence（实测返回 422
+			// "runtime.routes: invalid type: null, expected a sequence"）。
+			Routes: []Route{},
 		},
-		Admin:      adminSpec(appID),
-		ErrorCodes: errorCodes(),
+		Admin: adminSpec(appID, permPrefix),
+		// ErrorCodes 留空：我方是 outbound-only，不提供任何入站 API，
+		// 因此不会有 HTTP 错误码出现在平台响应里。声明未使用的码
+		// 会误导平台侧的排障（以为能查到这些码）。
+		//
+		// 同样用空切片而非 nil —— 平台要求 sequence 而非 null。
+		ErrorCodes: []ErrorCode{},
 	}
 }
 
@@ -79,7 +92,9 @@ func configSpec(appID string) ConfigSpec {
 			UserEditable:   false,
 			LabelKey:       "aibridge.config.maxTrustLevel.label",
 			DescriptionKey: "aibridge.config.maxTrustLevel.desc",
-			Default:        "act",
+			// 门禁上限默认 act：设成 assist 会让站点**永远不允许提交**，
+			// 而 act 档是产品核心能力（用户仍需主动授权才生效）。
+			Default: "act",
 			Options: []Option{
 				{Value: "guide", LabelKey: "aibridge.trust.guide"},
 				{Value: "assist", LabelKey: "aibridge.trust.assist"},
@@ -120,7 +135,7 @@ func configSpec(appID string) ConfigSpec {
 //
 // 只有 config 数据源 —— 没有 table / stats（那需要 proxy 数据源，
 // 平台无入站签名，见能力取舍）。
-func adminSpec(appID string) *Admin {
+func adminSpec(appID, permPrefix string) *Admin {
 	return &Admin{
 		Version: "1.1",
 		Pages: []Page{
@@ -129,7 +144,7 @@ func adminSpec(appID string) *Admin {
 				Placement:  "app",
 				Title:      "AI 助手设置",
 				Icon:       "sparkle",
-				Permission: config.Permission(appID, "config", "read"),
+				Permission: config.Permission(permPrefix, "config", "read"),
 				Sections: []Section{
 					{
 						Component: "form",
@@ -166,30 +181,6 @@ func adminSpec(appID string) *Admin {
 					},
 				},
 			},
-		},
-	}
-}
-
-// errorCodes 是应用自定义错误码。
-//
-// 只注册**确实会出现在响应里**的码。未注册的码不能出现在响应中
-// （契约 §5），因此这里的清单必须与代码里的错误分支一致。
-func errorCodes() []ErrorCode {
-	return []ErrorCode{
-		{
-			Code:       "AIBRIDGE_ORIGIN_NOT_ALLOWED",
-			HTTPStatus: 403,
-			MessageKey: "aibridge.error.originNotAllowed",
-		},
-		{
-			Code:       "AIBRIDGE_TRUST_INSUFFICIENT",
-			HTTPStatus: 403,
-			MessageKey: "aibridge.error.trustInsufficient",
-		},
-		{
-			Code:       "AIBRIDGE_SESSION_NOT_FOUND",
-			HTTPStatus: 404,
-			MessageKey: "aibridge.error.sessionNotFound",
 		},
 	}
 }

@@ -168,6 +168,35 @@ var (
 	permPattern     = regexp.MustCompile(`^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$`)
 )
 
+// Normalize 把 nil 切片替换为空切片。
+//
+// 为什么必须做：Go 把 nil slice 序列化成 `null`，而平台的反序列化
+// 要求 sequence 类型 —— `null` 会返回 422
+// （实测：`runtime.routes: invalid type: null, expected a sequence`）。
+// 契约的 JSON Schema 没有把 routes 标为 required，平台实现更严格。
+//
+// 在 Publish 前调用，比在每个字段初始化处写 []T{} 更不易漏。
+func (m *Manifest) Normalize() {
+	if m.Capabilities == nil {
+		m.Capabilities = []string{}
+	}
+	if m.Permissions == nil {
+		m.Permissions = []Permission{}
+	}
+	if m.Menus == nil {
+		m.Menus = []Menu{}
+	}
+	if m.Dependencies == nil {
+		m.Dependencies = []string{}
+	}
+	if m.Runtime.Routes == nil {
+		m.Runtime.Routes = []Route{}
+	}
+	if m.ErrorCodes == nil {
+		m.ErrorCodes = []ErrorCode{}
+	}
+}
+
 // Validate 做**本地可判定**的校验。
 //
 // 目的：在推送前拦住必然被平台拒绝的 manifest，避免占用

@@ -93,6 +93,9 @@ func NewClient(cfg ClientConfig) *Client {
 // 调用方必须检查返回的 Published()，而不是只看 error ——
 // 平台对内容错误返回 200 + reject（见 PublishResult 注释）。
 func (c *Client) Publish(ctx context.Context, m *Manifest) (PublishResult, error) {
+	// 先把 nil 切片归一化成 []，否则平台反序列化会拒绝 null
+	m.Normalize()
+
 	// 本地先校验一遍：拦住必然被拒的 manifest，省配额也省往返
 	if errs := m.Validate(); len(errs) > 0 {
 		msgs := make([]string, len(errs))

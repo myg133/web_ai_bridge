@@ -57,6 +57,13 @@ type Settings struct {
 	// 留空时用 legacyAppID（"aibridge"），保证独立部署不受影响。
 	AppID string
 
+	// PermissionPrefix 是权限点的 module 段。
+	//
+	// 通常等于 AppID，但平台实际允许两者不同（实测：appId 为
+	// aibridge-anchnet 时，平台已有权限点仍是 aibridge:config:read）。
+	// 留空时回退到 legacyPermissionPrefix。
+	PermissionPrefix string
+
 	// TenantID 是租户标识。空串表示未启用租户（独立部署）。
 	TenantID string
 
@@ -133,12 +140,13 @@ func (e *EnvSource) Watch() <-chan Change { return nil }
 // 调用方按需校验关键项。
 func (e *EnvSource) Load(_ context.Context) (Settings, error) {
 	s := Settings{
-		Addr:         e.getenv("AI_BRIDGE_ADDR"),
-		ChatURL:      e.getenv("AI_BRIDGE_CHAT_URL"),
-		EmbedJS:      e.getenv("AI_BRIDGE_EMBED_JS"),
-		AppID:        ResolveAppID(firstNonEmpty(e.getenv("PLATFORM_APP_ID"), e.getenv("AIBRIDGE_APP_ID"))),
-		TenantID:     strings.TrimSpace(firstNonEmpty(e.getenv("PLATFORM_TENANT_ID"), e.getenv("AIBRIDGE_TENANT_ID"))),
-		ConfigSource: "env",
+		Addr:             e.getenv("AI_BRIDGE_ADDR"),
+		ChatURL:          e.getenv("AI_BRIDGE_CHAT_URL"),
+		EmbedJS:          e.getenv("AI_BRIDGE_EMBED_JS"),
+		AppID:            ResolveAppID(firstNonEmpty(e.getenv("PLATFORM_APP_ID"), e.getenv("AIBRIDGE_APP_ID"))),
+		PermissionPrefix: ResolvePermissionPrefix(e.getenv("PLATFORM_PERMISSION_PREFIX")),
+		TenantID:         strings.TrimSpace(firstNonEmpty(e.getenv("PLATFORM_TENANT_ID"), e.getenv("AIBRIDGE_TENANT_ID"))),
+		ConfigSource:     "env",
 	}
 
 	if origins := e.getenv("AI_BRIDGE_ALLOWED_ORIGINS"); origins != "" {

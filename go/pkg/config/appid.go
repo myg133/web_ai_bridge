@@ -35,11 +35,26 @@ func ConfigKey(appID, suffix string) string {
 	return "app." + ResolveAppID(appID) + "." + suffix
 }
 
-// Permission 拼出权限点：<appId>:<resource>:<action>。
+// legacyPermissionPrefix 是权限点的 module 段默认值。
 //
-// 契约 §6 要求三段式，且 `module` 段必须是应用 id。平台内置了
-// `<appId>:view` / `<appId>:config:read` / `<appId>:config:write`，
-// 我方在 manifest 里显式声明，便于平台启动时对账。
-func Permission(appID, resource, action string) string {
-	return ResolveAppID(appID) + ":" + resource + ":" + action
+// 契约 §6 说"应用 id 作为 module 段"，但平台实际实现允许 module 段
+// 与应用 id 不同（实测：app id 是 aibridge-anchnet，平台已有的
+// 权限点是 aibridge:config:read）。既然平台侧已按短名建好权限点，
+// 跟随现状是唯一不破坏对账的选择。
+const legacyPermissionPrefix = "aibridge"
+
+// ResolvePermissionPrefix 归一化权限点前缀（空值回退 legacy）。
+func ResolvePermissionPrefix(raw string) string {
+	if v := strings.TrimSpace(raw); v != "" {
+		return v
+	}
+	return legacyPermissionPrefix
+}
+
+// Permission 拼出权限点：<prefix>:<resource>:<action>。
+//
+// prefix 通常等于应用 id，但可由 PLATFORM_PERMISSION_PREFIX 覆盖 ——
+// 平台侧权限点的 module 段不强制等于 appId（实测确认）。
+func Permission(prefix, resource, action string) string {
+	return ResolvePermissionPrefix(prefix) + ":" + resource + ":" + action
 }
