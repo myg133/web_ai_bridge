@@ -101,3 +101,44 @@ func TestParseUpstreamSpecs(t *testing.T) {
 		t.Fatal("empty input must return nil")
 	}
 }
+
+// TestPlatformPrefixAliases 断言 PLATFORM_* 前缀优先，AIBRIDGE_* 作为回退。
+//
+// 平台接入相关配置统一用 PLATFORM_ 前缀（与 PLATFORM_BASE_URL /
+// PLATFORM_SERVICE_TOKEN 一致），但早期部署用的是 AIBRIDGE_* ——
+// 两个都认，PLATFORM_ 优先。
+func TestPlatformPrefixAliases(t *testing.T) {
+	uid := "app-0e9cfb36-1211-409d-b945-1efefc4c854a"
+
+	// 只有 PLATFORM_* 时生效
+	s, err := envOf(map[string]string{
+		"PLATFORM_APP_ID":    uid,
+		"PLATFORM_TENANT_ID": "aibridge",
+	}).Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.AppID != uid || s.TenantID != "aibridge" {
+		t.Fatalf("got appID=%q tenantID=%q", s.AppID, s.TenantID)
+	}
+
+	// 两者都设时 PLATFORM_ 优先
+	s2, _ := envOf(map[string]string{
+		"PLATFORM_APP_ID":    uid,
+		"AIBRIDGE_APP_ID":    "legacy-app",
+		"PLATFORM_TENANT_ID": "new-tenant",
+		"AIBRIDGE_TENANT_ID": "old-tenant",
+	}).Load(context.Background())
+	if s2.AppID != uid || s2.TenantID != "new-tenant" {
+		t.Fatalf("PLATFORM_* must win, got appID=%q tenantID=%q", s2.AppID, s2.TenantID)
+	}
+
+	// 只有 AIBRIDGE_* 时回退
+	s3, _ := envOf(map[string]string{
+		"AIBRIDGE_APP_ID":    "legacy-app",
+		"AIBRIDGE_TENANT_ID": "old-tenant",
+	}).Load(context.Background())
+	if s3.AppID != "legacy-app" || s3.TenantID != "old-tenant" {
+		t.Fatalf("legacy fallback broken: %+v", s3)
+	}
+}

@@ -61,8 +61,8 @@ PLATFORM_BASE_URL=http://172.25.100.189:8090
 PLATFORM_SERVICE_TOKEN=sat.app-0e9cfb36-1211-409d-b945-1efefc4c854a.k3Xq9A.7f2c...
 
 # 租户 ID —— 平台不猜，必须显式给
-AIBRIDGE_APP_ID=app-0e9cfb36-1211-409d-b945-1efefc4c854a
-AIBRIDGE_TENANT_ID=aibridge
+PLATFORM_APP_ID=app-0e9cfb36-1211-409d-b945-1efefc4c854a
+PLATFORM_TENANT_ID=aibridge
 ```
 
 ### 可选

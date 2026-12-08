@@ -136,8 +136,8 @@ func (e *EnvSource) Load(_ context.Context) (Settings, error) {
 		Addr:         e.getenv("AI_BRIDGE_ADDR"),
 		ChatURL:      e.getenv("AI_BRIDGE_CHAT_URL"),
 		EmbedJS:      e.getenv("AI_BRIDGE_EMBED_JS"),
-		AppID:        ResolveAppID(e.getenv("AIBRIDGE_APP_ID")),
-		TenantID:     strings.TrimSpace(e.getenv("AIBRIDGE_TENANT_ID")),
+		AppID:        ResolveAppID(firstNonEmpty(e.getenv("PLATFORM_APP_ID"), e.getenv("AIBRIDGE_APP_ID"))),
+		TenantID:     strings.TrimSpace(firstNonEmpty(e.getenv("PLATFORM_TENANT_ID"), e.getenv("AIBRIDGE_TENANT_ID"))),
 		ConfigSource: "env",
 	}
 
@@ -158,6 +158,20 @@ func (e *EnvSource) Load(_ context.Context) (Settings, error) {
 		s.UpstreamMCP = ParseUpstreamSpecs(v)
 	}
 	return s, nil
+}
+
+// firstNonEmpty 返回第一个非空值（去空白后）。
+//
+// 用于变量名兼容：平台接入相关配置优先用 PLATFORM_* 前缀
+// （与 PLATFORM_BASE_URL / PLATFORM_SERVICE_TOKEN 一致），
+// 同时保留早期的 AIBRIDGE_* 名字，避免已部署实例失效。
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // splitNonEmpty 把逗号分隔的列表切成非空项。
