@@ -29,6 +29,20 @@ server:
   #     url: "http://erp.internal/mcp"
   #     prefix: "erp"
 
+# 管理审计（可选）：KillRun / UpdateConfig 是真正的管理写操作，必须留痕。
+# 未配置时完全跳过。
+#
+# 注意：sidecar 与框架各持**独立 outbox**（建议不同 SQLite 文件，
+# 避免单写者锁竞争）；module 字段相同，平台侧看到的是同一应用的事件。
+# 密钥与平台地址从环境变量取，不写进配置文件（避免随文件流转）。
+# audit:
+#   kind: sqlite                  # 或 postgres
+#   dsn: "/var/lib/ai-bridge/sidecar-audit.db"
+#   module: ""                    # 空则取 $PLATFORM_APP_ID
+#   tenant_id: ""                 # 空则取 $PLATFORM_TENANT_ID
+#   platform_base_url: ""         # 空则取 $PLATFORM_BASE_URL
+#   service_token_env: PLATFORM_SERVICE_TOKEN
+
 limits:
   max_concurrent_total: 20
   max_concurrent_per_engine: 10

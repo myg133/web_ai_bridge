@@ -21,6 +21,10 @@ import (
 
 	"google.golang.org/grpc"
 
+	"github.com/aibridge/ai-bridge/go/pkg/audit"
+	"github.com/aibridge/ai-bridge/go/pkg/store"
+	"github.com/aibridge/ai-bridge/go/pkg/store/dialect"
+	"github.com/aibridge/ai-bridge/go/pkg/store/migrate"
 	pb "github.com/aibridge/ai-bridge/sidecar/gen/agentmanagerv1"
 	"github.com/aibridge/ai-bridge/sidecar/internal/admin"
 	"github.com/aibridge/ai-bridge/sidecar/internal/agentcfg"
@@ -120,8 +124,12 @@ func main() {
 	if envName := cfg.Server.AdminTokenEnv; envName != "" {
 		adminToken = os.Getenv(envName)
 	}
+	// 管理审计（可选）。未配置 audit.kind/dsn 时跳过。
+	auditor := setupAudit(log, cfg.Audit)
+
 	adminSrv := admin.New(admin.Options{
 		Log: log, Manager: mgr, Registry: reg, Version: Version,
+		Auditor: auditor,
 	})
 	adminLis, err := net.Listen("tcp", cfg.Server.AdminAddr)
 	if err != nil {
@@ -257,4 +265,94 @@ func toRouteConfigs(in []config.UpstreamRoute) []agentcfg.RouteConfig {
 		out = append(out, agentcfg.RouteConfig{Name: r.Name, URL: r.URL, Prefix: r.Prefix})
 	}
 	return out
+}
+
+// auditAdapter 把 admin.AdminAuditEvent 转成 audit.EventSpec。
+type auditAdapter struct{ rec *audit.Recorder }
+
+func (a *auditAdapter) Record(ctx context.Context, ev admin.AdminAuditEvent) {
+	a.rec.Record(ctx, audit.EventSpec{
+		Action:       ev.Action,
+		ResourceType: ev.ResourceType,
+		ResourceID:   ev.ResourceID,
+		Result:       ev.Result,
+		ErrorCode:    ev.ErrorCode,
+		ActorType:    "system",
+		Before:       ev.Before,
+		After:        ev.After,
+		ChangedKeys:  mapKeys(ev.After),
+	})
+}
+
+// mapKeys 取 map 的键（审计 changedKeys 用）。
+func mapKeys(m map[string]any) []string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	return out
+}
+
+// setupAudit 初始化 sidecar 的管理审计。
+//
+// 未配置时返回 nil（admin 层判空跳过）。
+// 配置不完整或初始化失败时**直接退出** —— 审计是安全能力，
+// "以为在记、实际没记"比"明确不可用"危险得多。
+//
+// 独立 outbox：sidecar 用自己的 DB（建议独立文件），
+// 不与框架共用，避免 SQLite 单写者锁竞争。
+func setupAudit(log *slog.Logger, cfg config.AuditConfig) admin.AdminAuditor {
+	if !cfg.Enabled() {
+		log.Info("admin audit disabled (audit.kind / audit.dsn not set)")
+		return nil
+	}
+
+	kind, err := dialect.ParseKind(cfg.Kind)
+	if err != nil {
+		log.Error("admin audit: bad db kind", "kind", cfg.Kind, "err", err)
+		os.Exit(1)
+	}
+	db, err := store.Open(context.Background(), store.Config{
+		Kind: kind, DSN: cfg.DSN, Log: log,
+	})
+	if err != nil {
+		log.Error("admin audit: open db failed", "err", err)
+		os.Exit(1)
+	}
+
+	runner, err := migrate.New(db, log, []migrate.Migrate{audit.Migration()})
+	if err != nil {
+		log.Error("admin audit: migration setup failed", "err", err)
+		os.Exit(1)
+	}
+	if _, err := runner.Up(context.Background()); err != nil {
+		log.Error("admin audit: migration failed", "err", err)
+		os.Exit(1)
+	}
+
+	rec := audit.NewRecorder(audit.RecorderConfig{
+		DB: db, Module: cfg.Module, TenantID: cfg.TenantID, Log: log,
+	})
+
+	// 投递器：需要平台地址与令牌，缺任一则只入 outbox 不投递（可人工补投）
+	if cfg.PlatformBaseURL != "" && cfg.ServiceToken != "" {
+		d := audit.NewDispatcher(audit.DispatcherConfig{
+			Outbox:  audit.NewOutbox(db),
+			BaseURL: cfg.PlatformBaseURL,
+			Token:   cfg.ServiceToken,
+			Log:     log,
+		})
+		go d.Run(context.Background(), 2*time.Second)
+		log.Info("admin audit enabled",
+			"module", cfg.Module, "tenant", cfg.TenantID,
+			"endpoint", cfg.PlatformBaseURL+"/api/audit/ingest")
+	} else {
+		log.Warn("admin audit: dispatcher not started (missing platform_base_url or service token); " +
+			"events will accumulate in outbox")
+	}
+
+	return &auditAdapter{rec: rec}
 }

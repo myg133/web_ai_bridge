@@ -355,3 +355,71 @@ AI_BRIDGE_CHAT_URL=http://127.0.0.1:9100/chat/turn
   `labelKey` 会回退显示原始 key（`admin.fields[].label` 是中文，可正常显示）
 - **权限点对账时机** —— activate 时还是平台启动时？
 - **ETag 不递增是否为预期**（见上文第 5 条）
+
+
+---
+
+## 九、审计接入点（2026-12-09 补充）
+
+契约 §8 审计章节**没有变化**，但 `audit.management` 能力要求「所有写操作留痕」
+（checklist E1）。我方两个进程各自接入：
+
+### 框架（`ai-bridge`）
+
+| 操作 | 事件 | 状态 |
+|---|---|---|
+| `POST /admin/upstream/resync` | `upstream.resync` | ✅ |
+| 信任度策略热替换 | — | ⚠️ 不接：平台侧配置变更已审计（§8.4），重复上报冗余 |
+
+配置：
+
+```bash
+AIBRIDGE_DB_KIND=sqlite
+AIBRIDGE_DB_DSN=/var/lib/ai-bridge/audit.db
+```
+
+### sidecar
+
+| 操作 | 事件 | 状态 |
+|---|---|---|
+| gRPC `KillRun` | `run.kill`（failure 也记，带 `errorCode`） | ✅ |
+| gRPC `UpdateConfig` | `config.update`（带 before/after） | ✅ |
+
+配置（`sidecar.yaml`；**密钥与平台地址走环境变量**，不写进配置文件）：
+
+```yaml
+audit:
+  kind: sqlite
+  dsn: "/var/lib/ai-bridge/sidecar-audit.db"   # 与框架用不同文件，避免 SQLite 写锁竞争
+  # module / tenant_id / platform_base_url 留空则取 $PLATFORM_APP_ID / $PLATFORM_TENANT_ID / $PLATFORM_BASE_URL
+  # service_token_env: PLATFORM_SERVICE_TOKEN
+```
+
+### 为什么两个进程各持独立 outbox
+
+- 不跨进程共享 SQLite（单写者，会 `SQLITE_BUSY`）
+- `eventId` 生成含 `module + unixNano + 序号 + 随机`，跨进程也唯一
+- `module` 字段相同 → 平台侧看到的是同一应用的事件，语义正确
+
+### 实测（2026-12-09）
+
+```
+sidecar: migration applied version=20261129000100 name=audit_outbox
+         admin audit enabled module=aibridge-anchnet tenant=aibridge
+         endpoint=http://172.25.100.189:8090/api/audit/ingest
+
+触发 KillRun(run-999) → 事件 run.kill / failure / errorCode=RUN_NOT_FOUND_OR_FINISHED
+                           delivered_at 有值、attempts=0
+触发 set-limits(4→2)  → 事件 config.update
+                           before {maxConcurrentTotal: 4} → after {maxConcurrentTotal: 2}
+                           delivered_at 有值
+```
+
+### 配置失败语义
+
+| 情况 | 行为 |
+|---|---|
+| 未配 `audit.kind`/`dsn` | 完全跳过，服务照常（旁路能力） |
+| 配了但 DB 打不开/迁移失败 | **启动失败**（`os.Exit(1)`） |
+| 配了但缺 `module`/`tenant_id` | **启动失败**（否则事件会被平台拒绝） |
+| 缺平台地址或令牌 | 只入 outbox 不投递（警告日志，可人工补投） |

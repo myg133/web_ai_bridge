@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,6 +23,31 @@ import (
 )
 
 const testToken = "test-token-123"
+
+// newTestServer 直接构造 Server（不经 gRPC），用于测处理器内部行为。
+func newTestServer(t *testing.T, opts Options) (*Server, *runmanager.Manager) {
+	t.Helper()
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	reg := engine.NewRegistry()
+	if err := reg.LoadFromConfig(map[string]config.EngineConfig{
+		"pi": {Command: "pi", Args: []string{"{{prompt}}"}, Parser: "pi"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mgr := runmanager.New(log, runmanager.Limits{
+		MaxConcurrentTotal: 7, MaxConcurrentPerEngine: 3, TurnTimeout: 42 * time.Second,
+	})
+	if opts.Log == nil {
+		opts.Log = log
+	}
+	opts.Manager = mgr
+	opts.Registry = reg
+	if opts.Version == "" {
+		opts.Version = "test-1"
+	}
+	return New(opts), mgr
+}
 
 // setup 起一个 bufconn 上的 gRPC 服务，返回客户端。
 func setup(t *testing.T, token string) (pb.AgentManagerClient, *runmanager.Manager, *engine.Registry) {
@@ -277,5 +303,97 @@ func TestLoweringLimitDoesNotKillRunning(t *testing.T) {
 	}
 	if mgr.ActiveCount() != 0 {
 		t.Fatalf("active should stay 0, got %d", mgr.ActiveCount())
+	}
+}
+
+// fakeAuditor 收集审计事件。
+type fakeAuditor struct {
+	mu     sync.Mutex
+	events []AdminAuditEvent
+}
+
+func (f *fakeAuditor) Record(_ context.Context, ev AdminAuditEvent) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = append(f.events, ev)
+}
+
+func (f *fakeAuditor) all() []AdminAuditEvent {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]AdminAuditEvent{}, f.events...)
+}
+
+// TestKillRunRecordsAudit 断言 KillRun 产生审计事件。
+//
+// KillRun 会终止用户正在进行的任务，属于必须留痕的管理写操作
+// （契约 checklist E1：所有写操作在业务事务内写 outbox）。
+func TestKillRunRecordsAudit(t *testing.T) {
+	aud := &fakeAuditor{}
+	s, _ := newTestServer(t, Options{Auditor: aud})
+
+	// 不存在的 run：应记一条 failure 事件（不能因为"没杀成"就不记）
+	_, err := s.KillRun(context.Background(), &pb.KillRunRequest{RunId: "run-999"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evs := aud.all()
+	if len(evs) != 1 {
+		t.Fatalf("events = %d, want 1", len(evs))
+	}
+	ev := evs[0]
+	if ev.Action != "run.kill" {
+		t.Fatalf("action = %q", ev.Action)
+	}
+	if ev.ResourceType != "run" || ev.ResourceID != "run-999" {
+		t.Fatalf("resource = %s/%s", ev.ResourceType, ev.ResourceID)
+	}
+	if ev.Result != AuditFailure {
+		t.Fatalf("result = %q, want failure for nonexistent run", ev.Result)
+	}
+	if ev.ErrorCode == "" {
+		t.Fatal("failure must carry errorCode")
+	}
+}
+
+// TestKillRunWithoutAuditorDoesNotPanic 断言未配审计时正常运行。
+func TestKillRunWithoutAuditorDoesNotPanic(t *testing.T) {
+	s, _ := newTestServer(t, Options{})
+	if _, err := s.KillRun(context.Background(), &pb.KillRunRequest{RunId: "x"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestUpdateConfigRecordsAudit 断言调整限制产生审计事件（含 before/after）。
+func TestUpdateConfigRecordsAudit(t *testing.T) {
+	aud := &fakeAuditor{}
+	s, _ := newTestServer(t, Options{Auditor: aud})
+
+	newTotal := int32(7)
+	_, err := s.UpdateConfig(context.Background(), &pb.UpdateConfigRequest{
+		MaxConcurrentTotal: &newTotal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evs := aud.all()
+	if len(evs) != 1 {
+		t.Fatalf("events = %d, want 1", len(evs))
+	}
+	ev := evs[0]
+	if ev.Action != "config.update" || ev.ResourceType != "limits" {
+		t.Fatalf("event = %+v", ev)
+	}
+	if ev.Result != AuditSuccess {
+		t.Fatalf("result = %q", ev.Result)
+	}
+	// before/after 都要有，否则无法追溯"改成了什么"
+	if ev.Before == nil || ev.After == nil {
+		t.Fatal("audit must carry before and after")
+	}
+	if got, _ := ev.After["maxConcurrentTotal"].(int); got != 7 {
+		t.Fatalf("after.maxConcurrentTotal = %v, want 7", ev.After["maxConcurrentTotal"])
 	}
 }

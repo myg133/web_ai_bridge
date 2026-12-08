@@ -33,7 +33,35 @@ type Server struct {
 	started  time.Time
 
 	totalRuns atomic.Int64
+
+	// auditor 记录管理写操作的审计事件。nil 表示不审计。
+	auditor AdminAuditor
 }
+
+// AdminAuditor 接收管理操作事件。
+//
+// 接口定义在此、实现在 cmd/sidecar：admin 包不依赖 pkg/store/pkg/audit，
+// 否则会把数据库耦合进 gRPC 服务层。
+type AdminAuditor interface {
+	Record(ctx context.Context, ev AdminAuditEvent)
+}
+
+// AdminAuditEvent 是一次管理写操作。
+type AdminAuditEvent struct {
+	Action       string
+	ResourceType string
+	ResourceID   string
+	Result       string
+	ErrorCode    string
+	Before       map[string]any
+	After        map[string]any
+}
+
+// 审计结果常量。
+const (
+	AuditSuccess = "success"
+	AuditFailure = "failure"
+)
 
 // Options 是构造 Server 的参数。
 type Options struct {
@@ -41,6 +69,8 @@ type Options struct {
 	Manager  *runmanager.Manager
 	Registry *engine.Registry
 	Version  string
+	// Auditor 可选。为 nil 时不记录管理审计。
+	Auditor AdminAuditor
 }
 
 // New 创建管理面服务。
@@ -51,6 +81,7 @@ func New(opts Options) *Server {
 		registry: opts.Registry,
 		version:  opts.Version,
 		started:  time.Now(),
+		auditor:  opts.Auditor,
 	}
 }
 
@@ -145,7 +176,7 @@ func (s *Server) ListRuns(_ context.Context, req *pb.ListRunsRequest) (*pb.ListR
 }
 
 // KillRun 强制终止一个 run。
-func (s *Server) KillRun(_ context.Context, req *pb.KillRunRequest) (*pb.KillRunResponse, error) {
+func (s *Server) KillRun(ctx context.Context, req *pb.KillRunRequest) (*pb.KillRunResponse, error) {
 	id := req.GetRunId()
 	if id == "" {
 		return nil, status.Error(codes.InvalidArgument, "run_id is required")
@@ -154,17 +185,53 @@ func (s *Server) KillRun(_ context.Context, req *pb.KillRunRequest) (*pb.KillRun
 	if killed {
 		s.log.Warn("run killed via admin API", "run", id)
 	}
+	// KillRun 是真正的管理写操作（会终止用户正在进行的任务），
+	// 必须留痕：谁、什么时候、杀了哪个 run、成功与否。
+	if s.auditor != nil {
+		res, code := AuditSuccess, ""
+		if !killed {
+			res, code = AuditFailure, "RUN_NOT_FOUND_OR_FINISHED"
+		}
+		s.auditor.Record(ctx, AdminAuditEvent{
+			Action:       "run.kill",
+			ResourceType: "run",
+			ResourceID:   id,
+			Result:       res,
+			ErrorCode:    code,
+			Before:       map[string]any{"state": "running"},
+			After:        map[string]any{"killed": killed},
+		})
+	}
 	return &pb.KillRunResponse{Killed: killed, Message: msg}, nil
 }
 
 // UpdateConfig 运行时调整限制。
-func (s *Server) UpdateConfig(_ context.Context, req *pb.UpdateConfigRequest) (*pb.UpdateConfigResponse, error) {
+func (s *Server) UpdateConfig(ctx context.Context, req *pb.UpdateConfigRequest) (*pb.UpdateConfigResponse, error) {
 	patch := runmanager.LimitsPatch{
 		MaxConcurrentTotal:     intPtr(req.MaxConcurrentTotal),
 		MaxConcurrentPerEngine: intPtr(req.MaxConcurrentPerEngine),
 		TurnTimeoutSec:         intPtr(req.TurnTimeoutSeconds),
 	}
+	beforeLimits := s.manager.CurrentLimits()
 	limits := s.manager.UpdateLimits(patch)
+	if s.auditor != nil {
+		s.auditor.Record(ctx, AdminAuditEvent{
+			Action:       "config.update",
+			ResourceType: "limits",
+			ResourceID:   "default",
+			Result:       AuditSuccess,
+			Before: map[string]any{
+				"maxConcurrentTotal":     beforeLimits.MaxConcurrentTotal,
+				"maxConcurrentPerEngine": beforeLimits.MaxConcurrentPerEngine,
+				"turnTimeoutSeconds":     int(beforeLimits.TurnTimeout.Seconds()),
+			},
+			After: map[string]any{
+				"maxConcurrentTotal":     limits.MaxConcurrentTotal,
+				"maxConcurrentPerEngine": limits.MaxConcurrentPerEngine,
+				"turnTimeoutSeconds":     int(limits.TurnTimeout.Seconds()),
+			},
+		})
+	}
 	s.log.Info("limits updated via admin API",
 		"maxConcurrentTotal", limits.MaxConcurrentTotal,
 		"maxConcurrentPerEngine", limits.MaxConcurrentPerEngine,
