@@ -9,8 +9,8 @@
 |---|---|
 | 平台根 `/` | 200（前端页面） |
 | `/health/live` | 200 |
-| `/api/apps/aibridge/manifest` | 401 `missing service token`（路由存在、鉴权生效） |
-| `/api/config/apps/aibridge?...` | 401 `missing bearer token` |
+| `/api/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a/manifest` | 401 `missing service token`（路由存在、鉴权生效） |
+| `/api/config/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a?...` | 401 `missing bearer token` |
 | `/api/audit/ingest` | 401 `missing service token` |
 | 假服务令牌 | 401 `invalid service token`（格式被正确解析） |
 | `/api/apps` | 401（需要用户 JWT） |
@@ -25,21 +25,21 @@
 
 | 项 | 怎么拿 | 用途 |
 |---|---|---|
-| **应用 `aibridge` 已注册** | 平台管理页创建应用 | manifest 的 appId |
-| **服务令牌** | `POST /api/apps/aibridge/tokens`（用有 `aibridge:config:write` 权限的**用户 JWT**） | 所有出站调用的鉴权 |
+| **应用已注册** | 平台已分配 `app-0e9cfb36-1211-409d-b945-1efefc4c854a` | manifest 的 appId |
+| **服务令牌** | `POST /api/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a/tokens`（用有 `app-0e9cfb36-1211-409d-b945-1efefc4c854a:config:write` 权限的**用户 JWT**） | 所有出站调用的鉴权 |
 | **租户 ID** | 平台租户列表 | 读配置时必填（缺了返回 400） |
 
 ### 签发服务令牌
 
 ```bash
-curl -X POST http://172.25.100.189:8090/api/apps/aibridge/tokens \
+curl -X POST http://172.25.100.189:8090/api/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a/tokens \
   -H "Authorization: Bearer <你的用户 JWT>" \
   -H "Content-Type: application/json" \
   -d '{"label":"prod-2026-11"}'
 ```
 
 ```json
-{"token": "sat.aibridge.k3Xq9A.7f2c...", "tokenId": "k3Xq9A", "appId": "aibridge"}
+{"token": "sat.app-0e9cfb36-1211-409d-b945-1efefc4c854a.k3Xq9A.7f2c...", "tokenId": "k3Xq9A", "appId": "app-0e9cfb36-1211-409d-b945-1efefc4c854a"}
 ```
 
 > ⚠️ `token` **只出现一次**，平台只存摘要。丢了只能吊销重发。
@@ -58,10 +58,11 @@ AIBRIDGE_CONFIG_SOURCE=platform
 PLATFORM_BASE_URL=http://172.25.100.189:8090
 
 # 服务令牌（sat.…）—— 不是用户 JWT
-PLATFORM_SERVICE_TOKEN=sat.aibridge.k3Xq9A.7f2c...
+PLATFORM_SERVICE_TOKEN=sat.app-0e9cfb36-1211-409d-b945-1efefc4c854a.k3Xq9A.7f2c...
 
 # 租户 ID —— 平台不猜，必须显式给
-AIBRIDGE_TENANT_ID=qingchuan
+AIBRIDGE_APP_ID=app-0e9cfb36-1211-409d-b945-1efefc4c854a
+AIBRIDGE_TENANT_ID=aibridge
 ```
 
 ### 可选
@@ -93,9 +94,9 @@ AI_BRIDGE_UPSTREAM_MCP='[{"name":"erp","url":"http://erp/mcp","prefix":"erp"}]'
 
 | 变量 | 改由 |
 |---|---|
-| `AI_BRIDGE_MAX_TRUST` | `app.aibridge.maxTrustLevel` |
-| `AI_BRIDGE_DEFAULT_TRUST` | `app.aibridge.defaultTrustLevel` |
-| `AI_BRIDGE_ALLOWED_ORIGINS` | `app.aibridge.allowedOrigins` |
+| `AI_BRIDGE_MAX_TRUST` | `app.app-0e9cfb36-1211-409d-b945-1efefc4c854a.maxTrustLevel` |
+| `AI_BRIDGE_DEFAULT_TRUST` | `app.app-0e9cfb36-1211-409d-b945-1efefc4c854a.defaultTrustLevel` |
+| `AI_BRIDGE_ALLOWED_ORIGINS` | `app.app-0e9cfb36-1211-409d-b945-1efefc4c854a.allowedOrigins` |
 
 留着无害（平台没配该项时仍会用 env 值兜底），但**不要指望它生效** ——
 以平台值为准。
@@ -108,7 +109,7 @@ manifest 由代码生成（保证 contentHash 稳定），用 CLI 推送。
 
 ```bash
 export PLATFORM_BASE_URL=http://172.25.100.189:8090
-export PLATFORM_SERVICE_TOKEN='sat.aibridge.k3Xq9A.7f2c...'
+export PLATFORM_SERVICE_TOKEN='sat.app-0e9cfb36-1211-409d-b945-1efefc4c854a.k3Xq9A.7f2c...'
 
 cd go
 
@@ -154,7 +155,7 @@ CLI 会检查 `action` 并在失败时退出码 1 —— **看输出，不要只
 ```bash
 AIBRIDGE_CONFIG_SOURCE=platform \
 PLATFORM_BASE_URL=http://172.25.100.189:8090 \
-PLATFORM_SERVICE_TOKEN='sat.aibridge....' \
+PLATFORM_SERVICE_TOKEN='sat.app-0e9cfb36-1211-409d-b945-1efefc4c854a.' \
 AIBRIDGE_TENANT_ID=qingchuan \
 AIBRIDGE_CONFIG_SNAPSHOT=/var/lib/ai-bridge/config-snapshot.json \
 AI_BRIDGE_ADDR=:8080 \
@@ -165,7 +166,7 @@ AI_BRIDGE_CHAT_URL=http://127.0.0.1:9100/chat/turn \
 启动日志应该看到：
 
 ```
-level=INFO msg="config loaded" source=platform tenantId=qingchuan maxTrust=trust(3)
+level=INFO msg="config loaded" source=platform tenantId=aibridge maxTrust=trust(3)
 level=INFO msg="config source: platform" baseURL=http://172.25.100.189:8090 ...
 level=INFO msg="upstream mcp configured" ...
 level=INFO msg="ai-bridge listening" addr=:8080
@@ -218,7 +219,7 @@ level=INFO msg="ai-bridge listening" addr=:8080
 - [ ] `PUT /manifest` → `action = app.manifest.publish`，`issues` 无 Error
 - [ ] `POST /manifest/activate` 成功
 - [ ] `GET /manifest` 的 version 与激活一致
-- [ ] 服务令牌 `GET /api/config/apps/aibridge?tenantId=<tid>` 能看到 `source=default`
+- [ ] 服务令牌 `GET /api/config/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a?tenantId=<tid>` 能看到 `source=default`
 - [ ] 服务令牌 `GET .../users/{userId}?tenantId=<tid>`（可选，我们不读用户级）
 - [ ] 服务令牌 `PUT` 配置返回 **403**（确认我们没走错路 —— 写入只经平台 UI）
 - [ ] 写一条 `scope=user`（本人）成功（用用户 JWT，验证平台侧）
@@ -235,16 +236,16 @@ BASE=http://172.25.100.189:8090
 SAT='sat.aibridge....'
 
 # 读配置（服务令牌，必须带 tenantId）
-curl -s "$BASE/api/config/apps/aibridge?scope=effective&tenantId=qingchuan" \
+curl -s "$BASE/api/config/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a?scope=effective&tenantId=aibridge" \
   -H "Authorization: Bearer $SAT" | jq .
 
 # 写配置应被拒（403）
-curl -s -o /dev/null -w "%{http_code}\n" -X PUT "$BASE/api/config/apps/aibridge" \
+curl -s -o /dev/null -w "%{http_code}\n" -X PUT "$BASE/api/config/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a" \
   -H "Authorization: Bearer $SAT" -H 'Content-Type: application/json' \
   -d '{"scope":"tenant","entries":[]}'
 
 # 事件长轮询（25s 挂起）
-curl -s "$BASE/api/apps/aibridge/events?wait=5" -H "Authorization: Bearer $SAT"
+curl -s "$BASE/api/apps/app-0e9cfb36-1211-409d-b945-1efefc4c854a/events?wait=5" -H "Authorization: Bearer $SAT"
 
 # 权限判定
 curl -s -X POST "$BASE/api/rbac/evaluate" \
