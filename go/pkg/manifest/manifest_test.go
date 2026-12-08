@@ -15,7 +15,7 @@ import (
 // 这是最基本的门禁：如果这个测试挂了，说明我们推送的 manifest
 // 必然会被平台判 Error。
 func TestAIBridgeManifestIsValid(t *testing.T) {
-	m := AIBridge("aibridge", "https://aibridge.example.com", "1.4.0", "")
+	m := AIBridge("aibridge", "https://aibridge.example.com", "1.4.0")
 	if errs := m.Validate(); len(errs) > 0 {
 		msgs := make([]string, len(errs))
 		for i, e := range errs {
@@ -29,7 +29,7 @@ func TestAIBridgeManifestIsValid(t *testing.T) {
 //
 // 声明了却用不好，比不声明更糟（INTEGRATION-GUIDE 步骤 1）。
 func TestAIBridgeDeclaresOnlyImplementedCapabilities(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 
 	declared := map[string]bool{}
 	for _, c := range m.Capabilities {
@@ -55,7 +55,7 @@ func TestAIBridgeDeclaresOnlyImplementedCapabilities(t *testing.T) {
 //
 // 平台会拒绝没有 app.<appId>. 前缀的键。
 func TestAIBridgeConfigKeysHavePrefix(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 	const prefix = "app.aibridge."
 	if len(m.Config) == 0 {
 		t.Fatal("manifest should declare config keys")
@@ -72,7 +72,7 @@ func TestAIBridgeConfigKeysHavePrefix(t *testing.T) {
 // 我们没有 /api/aibridge/* 端点（平台无入站签名），
 // 因此 runtime.routes 必须为空。声明了却不存在会让网关 404。
 func TestAIBridgeRouteConsistency(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 	if m.Runtime.Reachability != "outbound-only" {
 		t.Fatalf("reachability = %q, want outbound-only", m.Runtime.Reachability)
 	}
@@ -85,7 +85,7 @@ func TestAIBridgeRouteConsistency(t *testing.T) {
 //
 // proxy / action 数据源需要平台入站，我们没有。
 func TestAdminUsesOnlyConfigSource(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 	if m.Admin == nil {
 		t.Fatal("admin spec missing")
 	}
@@ -107,8 +107,8 @@ func TestAdminUsesOnlyConfigSource(t *testing.T) {
 // 这是幂等的基础：hash 抖动会让每次推送都被当成新内容，
 // 同 version 不同 hash 直接 409。
 func TestContentHashIsStable(t *testing.T) {
-	m1 := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
-	m2 := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m1 := AIBridge("aibridge", "https://x.example.com", "1.0.0")
+	m2 := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 
 	h1, err := ContentHash(m1)
 	if err != nil {
@@ -128,8 +128,8 @@ func TestContentHashIsStable(t *testing.T) {
 
 // TestContentHashChangesWithContent 断言内容变了 hash 也变。
 func TestContentHashChangesWithContent(t *testing.T) {
-	m1 := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
-	m2 := AIBridge("aibridge", "https://x.example.com", "1.0.1", "")
+	m1 := AIBridge("aibridge", "https://x.example.com", "1.0.0")
+	m2 := AIBridge("aibridge", "https://x.example.com", "1.0.1")
 
 	h1, _ := ContentHash(m1)
 	h2, _ := ContentHash(m2)
@@ -154,7 +154,7 @@ func TestContentHashIgnoresMapOrder(t *testing.T) {
 
 // TestValidateRejectsBadAppID 断言含点号的 appId 被拒。
 func TestValidateRejectsBadAppID(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 	m.ID = "ai.bridge"
 	if errs := m.Validate(); len(errs) == 0 {
 		t.Fatal("appId with dot must be rejected")
@@ -164,7 +164,7 @@ func TestValidateRejectsBadAppID(t *testing.T) {
 // TestValidateRejectsBadVersion 断言 version 必须 x.y.z。
 func TestValidateRejectsBadVersion(t *testing.T) {
 	for _, bad := range []string{"1.0", "v1.0.0", "1.0.0.0", ""} {
-		m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+		m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 		m.Version = bad
 		if errs := m.Validate(); len(errs) == 0 {
 			t.Errorf("version %q should be rejected", bad)
@@ -174,7 +174,7 @@ func TestValidateRejectsBadVersion(t *testing.T) {
 
 // TestValidateRejectsEnumWithoutOptions 断言 enum 必须给 options。
 func TestValidateRejectsEnumWithoutOptions(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 	d := m.Config["app.aibridge.maxTrustLevel"]
 	d.Options = nil
 	m.Config["app.aibridge.maxTrustLevel"] = d
@@ -192,7 +192,7 @@ func TestValidateRejectsEnumWithoutOptions(t *testing.T) {
 
 // TestValidateRejectsProfileWithNonUserEditable 断言 profile 页不能引用非用户可编辑键。
 func TestValidateRejectsProfileWithNonUserEditable(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 	m.Admin.Pages = append(m.Admin.Pages, Page{
 		ID:        "my-prefs",
 		Placement: "profile",
@@ -219,7 +219,7 @@ func TestValidateRejectsProfileWithNonUserEditable(t *testing.T) {
 
 // TestValidateRejectsUnknownComponent 断言白名单外的组件被拒。
 func TestValidateRejectsUnknownComponent(t *testing.T) {
-	m := AIBridge("aibridge", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.0.0")
 	m.Admin.Pages[0].Sections[0].Component = "chart" // v1 不支持
 	found := false
 	for _, e := range m.Validate() {
@@ -292,7 +292,7 @@ func TestPublishSendsServiceToken(t *testing.T) {
 	srv := f.server(t)
 
 	c := NewClient(ClientConfig{BaseURL: srv.URL, Token: "sat.aibridge.k1.sec", AppID: "aibridge"})
-	m := AIBridge("aibridge", "https://x.example.com", "1.4.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.4.0")
 
 	if _, err := c.Publish(context.Background(), m); err != nil {
 		t.Fatal(err)
@@ -321,7 +321,7 @@ func TestPublishDetectsRejection(t *testing.T) {
 	srv := f.server(t)
 
 	c := NewClient(ClientConfig{BaseURL: srv.URL, Token: "sat.t", AppID: "aibridge"})
-	m := AIBridge("aibridge", "https://x.example.com", "1.4.0", "")
+	m := AIBridge("aibridge", "https://x.example.com", "1.4.0")
 
 	res, err := c.Publish(context.Background(), m)
 	if err != nil {
@@ -343,7 +343,7 @@ func TestPublishFailsFastOnLocalValidation(t *testing.T) {
 	srv := f.server(t)
 
 	c := NewClient(ClientConfig{BaseURL: srv.URL, Token: "sat.t", AppID: "aibridge"})
-	m := AIBridge("aibridge", "https://x.example.com", "bad-version", "")
+	m := AIBridge("aibridge", "https://x.example.com", "bad-version")
 
 	_, err := c.Publish(context.Background(), m)
 	if err == nil {
@@ -386,7 +386,7 @@ func TestActivateAndGetActive(t *testing.T) {
 // 键以 `app.<appId>.` 开头，不能为了好看固定前缀。
 func TestUUIDAppIDDerivesEverything(t *testing.T) {
 	const uid = "app-0e9cfb36-1211-409d-b945-1efefc4c854a"
-	m := AIBridge(uid, "http://172.25.100.189:8090", "1.0.0", "")
+	m := AIBridge(uid, "http://172.25.100.189:8090", "1.0.0")
 
 	if errs := m.Validate(); len(errs) > 0 {
 		msgs := make([]string, len(errs))
@@ -400,8 +400,8 @@ func TestUUIDAppIDDerivesEverything(t *testing.T) {
 		t.Fatalf("id = %q", m.ID)
 	}
 	// 权限点 module 段必须是 appId
-	// 权限点 module 段默认用 legacy 前缀（平台实际如此），不等于 appId
-	wantPerm := "aibridge:config:read"
+	// 契约 §6（2026-12-08 修订）：module 段**必须**等于 appId
+	wantPerm := uid + ":config:read"
 	found := false
 	for _, p := range m.Permissions {
 		if p.Code == wantPerm {
@@ -443,7 +443,7 @@ func TestUUIDAppIDDerivesEverything(t *testing.T) {
 // 向后兼容的硬要求：已部署的实例（配置键 app.aibridge.*）不能被这次
 // 改造打断。
 func TestLegacyAppIDUnchanged(t *testing.T) {
-	m := AIBridge("", "https://x.example.com", "1.0.0", "")
+	m := AIBridge("", "https://x.example.com", "1.0.0")
 	if m.ID != "aibridge" {
 		t.Fatalf("empty appID must fall back to legacy, got %q", m.ID)
 	}
@@ -458,4 +458,33 @@ func keysOf(m ConfigSpec) []string {
 		out = append(out, k)
 	}
 	return out
+}
+
+// TestPermissionModuleMustEqualAppID 断言权限点 module 段等于 appId。
+//
+// 契约 §6（2026-12-08 修订）：
+//
+//	> `<module>` 必须等于该应用的 `appId` …… 声明成 `aibridge:config:*`
+//	> 不会获得授权，只会误导接入方。
+//
+// 早期版本提供过 PLATFORM_PERMISSION_PREFIX 配置项（因为平台实例上
+// 该应用的权限点确实叫 aibridge:config:read），但契约明确后已移除 ——
+// 允许配置就允许配错，而配错的后果是"权限点静默不生效"。
+func TestPermissionModuleMustEqualAppID(t *testing.T) {
+	for _, appID := range []string{"aibridge-anchnet", "hello", "my-app"} {
+		m := AIBridge(appID, "https://x.example.com", "1.0.0")
+		for _, p := range m.Permissions {
+			want := appID + ":config:"
+			if !strings.HasPrefix(p.Code, want) {
+				t.Errorf("app %q: permission %q must start with %q", appID, p.Code, want)
+			}
+		}
+		// admin 页引用的权限点也必须用 appId 前缀
+		for _, pg := range m.Admin.Pages {
+			if !strings.HasPrefix(pg.Permission, appID+":") {
+				t.Errorf("app %q: admin page permission %q must use appID prefix",
+					appID, pg.Permission)
+			}
+		}
+	}
 }

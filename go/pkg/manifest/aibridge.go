@@ -26,9 +26,8 @@ import "github.com/aibridge/ai-bridge/go/pkg/config"
 // upstreamMCP 也暂留环境变量：它是数组+对象的复杂结构，
 // 契约的 schema 子集（深度≤4、不支持 oneOf）能否表达需要实测，
 // 且它是运维配置而非业务策略。
-func AIBridge(appID, baseURL, version, permPrefix string) *Manifest {
+func AIBridge(appID, baseURL, version string) *Manifest {
 	appID = config.ResolveAppID(appID)
-	permPrefix = config.ResolvePermissionPrefix(permPrefix)
 	return &Manifest{
 		ID:      appID,
 		Name:    "AI Bridge",
@@ -42,15 +41,15 @@ func AIBridge(appID, baseURL, version, permPrefix string) *Manifest {
 			CapAuditManagement,
 		},
 		Permissions: []Permission{
-			{Code: config.Permission(permPrefix, "config", "read"), Name: "查看 AI 助手设置", Type: "menu"},
-			{Code: config.Permission(permPrefix, "config", "write"), Name: "修改 AI 助手设置", Type: "button"},
+			{Code: config.Permission(appID, "config", "read"), Name: "查看 AI 助手设置", Type: "menu"},
+			{Code: config.Permission(appID, "config", "write"), Name: "修改 AI 助手设置", Type: "button"},
 		},
 		Menus: []Menu{
 			{
 				Label: "AI 助手设置",
 				Icon:  "sparkle",
 				Route: "/admin/apps/" + appID + "/settings",
-				Perm:  config.Permission(permPrefix, "config", "read"),
+				Perm:  config.Permission(appID, "config", "read"),
 			},
 		},
 		Dependencies: []string{},
@@ -73,7 +72,7 @@ func AIBridge(appID, baseURL, version, permPrefix string) *Manifest {
 			// "runtime.routes: invalid type: null, expected a sequence"）。
 			Routes: []Route{},
 		},
-		Admin: adminSpec(appID, permPrefix),
+		Admin: adminSpec(appID),
 		// ErrorCodes 留空：我方是 outbound-only，不提供任何入站 API，
 		// 因此不会有 HTTP 错误码出现在平台响应里。声明未使用的码
 		// 会误导平台侧的排障（以为能查到这些码）。
@@ -135,7 +134,7 @@ func configSpec(appID string) ConfigSpec {
 //
 // 只有 config 数据源 —— 没有 table / stats（那需要 proxy 数据源，
 // 平台无入站签名，见能力取舍）。
-func adminSpec(appID, permPrefix string) *Admin {
+func adminSpec(appID string) *Admin {
 	return &Admin{
 		Version: "1.1",
 		Pages: []Page{
@@ -144,7 +143,7 @@ func adminSpec(appID, permPrefix string) *Admin {
 				Placement:  "app",
 				Title:      "AI 助手设置",
 				Icon:       "sparkle",
-				Permission: config.Permission(permPrefix, "config", "read"),
+				Permission: config.Permission(appID, "config", "read"),
 				Sections: []Section{
 					{
 						Component: "form",

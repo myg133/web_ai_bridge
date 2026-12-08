@@ -35,26 +35,24 @@ func ConfigKey(appID, suffix string) string {
 	return "app." + ResolveAppID(appID) + "." + suffix
 }
 
-// legacyPermissionPrefix 是权限点的 module 段默认值。
+// Permission 拼出权限点：<appId>:<resource>:<action>。
 //
-// 契约 §6 说"应用 id 作为 module 段"，但平台实际实现允许 module 段
-// 与应用 id 不同（实测：app id 是 aibridge-anchnet，平台已有的
-// 权限点是 aibridge:config:read）。既然平台侧已按短名建好权限点，
-// 跟随现状是唯一不破坏对账的选择。
-const legacyPermissionPrefix = "aibridge"
-
-// ResolvePermissionPrefix 归一化权限点前缀（空值回退 legacy）。
-func ResolvePermissionPrefix(raw string) string {
-	if v := strings.TrimSpace(raw); v != "" {
-		return v
-	}
-	return legacyPermissionPrefix
+// 契约 §6（2026-12-08 修订）**强制** `<module>` 必须等于 appId：
+//
+//	> `<module>` 必须等于该应用的 `appId`。平台在应用注册时自动登记
+//	> 这两条 `:config:*` 权限点，manifest 的 `permissions` 不需要重复声明；
+//	> 若重复声明，前缀必须与 `appId` 一致，否则那条声明不会被任何判定使用
+//	>（配置端点始终按 `<appId>:config:*` 判权）。
+//
+// 因此这里**不再提供前缀可配置项** —— 允许配置就允许配错，
+// 而配错的后果是"权限点静默不生效"（早期版本确实踩过：
+// 应用 aibridge-anchnet 却声明 aibridge:config:read，平台从未据此授权）。
+func Permission(appID, resource, action string) string {
+	return ResolveAppID(appID) + ":" + resource + ":" + action
 }
 
-// Permission 拼出权限点：<prefix>:<resource>:<action>。
+// ConfigPermissionPrefix 返回该应用的配置权限点前缀（= appId）。
 //
-// prefix 通常等于应用 id，但可由 PLATFORM_PERMISSION_PREFIX 覆盖 ——
-// 平台侧权限点的 module 段不强制等于 appId（实测确认）。
-func Permission(prefix, resource, action string) string {
-	return ResolvePermissionPrefix(prefix) + ":" + resource + ":" + action
-}
+// 契约保证平台在应用注册时自动登记 `<appId>:config:read|write`，
+// 因此这两个权限点一定存在，`admin.pages[].permission` 可安全引用。
+func ConfigPermissionPrefix(appID string) string { return ResolveAppID(appID) }

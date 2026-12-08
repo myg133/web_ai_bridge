@@ -62,8 +62,6 @@ func runManifest(args []string) int {
 		"service token (env PLATFORM_SERVICE_TOKEN)")
 	appID := fs.String("app", firstNonEmpty(os.Getenv("PLATFORM_APP_ID"), os.Getenv("AIBRIDGE_APP_ID")),
 		"application id (env PLATFORM_APP_ID, default aibridge)")
-	permPrefix := fs.String("perm-prefix", os.Getenv("PLATFORM_PERMISSION_PREFIX"),
-		"permission module prefix (env PLATFORM_PERMISSION_PREFIX, default aibridge)")
 	version := fs.String("version", "", "app version (x.y.z), required for push/activate")
 	runtimeURL := fs.String("runtime-url", "", "this app's public base URL, required for push")
 	dryRun := fs.Bool("dry-run", false, "validate locally and print the bundle without pushing")
@@ -82,8 +80,7 @@ func runManifest(args []string) int {
 			return 2
 		}
 		resolvedApp := config.ResolveAppID(*appID)
-		m := manifest.AIBridge(resolvedApp, *runtimeURL, *version,
-			config.ResolvePermissionPrefix(*permPrefix))
+		m := manifest.AIBridge(resolvedApp, *runtimeURL, *version)
 
 		// 先做本地校验并打印结果 —— 即使 dry-run 也值得跑
 		if errs := m.Validate(); len(errs) > 0 {

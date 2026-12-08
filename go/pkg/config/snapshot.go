@@ -22,7 +22,11 @@ import (
 type Snapshot struct {
 	// Revision 是平台侧版本号。
 	Revision string `json:"revision"`
-	// ETag 用于下次 If-None-Match。
+	// ETag 仅供**诊断记录**，不在重启后复用。
+	//
+	// 契约 §9.6 明确：重连/重启后第一次拉取**不要**带 If-None-Match ——
+	// 本地缓存的 ETag 可能来自另一个平台进程（etag 是内容摘要，
+	// 但平台进程不同、配置基线也可能不同）。
 	ETag string `json:"etag"`
 	// Settings 是合并后的全量配置。
 	Settings Settings `json:"settings"`

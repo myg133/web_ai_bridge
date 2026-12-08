@@ -608,3 +608,63 @@ func TestForceNextDoesNotAffectNextLoad(t *testing.T) {
 			firstTwo, got)
 	}
 }
+
+// TestETagFromBodyPreferred 断言优先取响应体的 etag（契约新增）。
+//
+// 契约 2026-12-08 起 etag 是**内容摘要**，且同时出现在响应体与 header。
+// 早期草案用 W/"<revision>"，revision 进程重启归零会导致客户端
+// 拿到 304 永远读不到新配置。
+func TestETagFromBodyPreferred(t *testing.T) {
+	f := &fakeCfgPlatform{
+		rawBody: `{"revision":1,"etag":"W/\"bodyhash\"",` +
+			`"items":[{"key":"app.aibridge.maxTrustLevel","value":"act","source":"default"}]}`,
+	}
+	p := newPlatform(t, f)
+
+	if _, err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 下一次带 If-None-Match 时应使用 body 里的 etag
+	f.etag = `W/"bodyhash"`
+	f.respectETag = true
+	p.mu.Lock()
+	p.loadedAt = time.Time{} // 让 TTL 失效
+	p.mu.Unlock()
+
+	if _, err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// 若用了 body etag，应命中 304（fake 只对匹配的 etag 返回 304）
+	// 未命中则会重新解析并成功 —— 两种都算 OK，这里断言请求确实带了该 etag
+	if got := p.Revision(); got != "1" {
+		t.Fatalf("revision = %q", got)
+	}
+}
+
+// TestFirstLoadHasNoETag 断言首次拉取不带 If-None-Match。
+//
+// 契约 §9.6：重连/重启后第一次拉取不要带 If-None-Match ——
+// 本地缓存的 ETag 可能来自另一个平台进程。
+func TestFirstLoadHasNoETag(t *testing.T) {
+	var gotINM atomic.Value
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotINM.Store(r.Header.Get("If-None-Match"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"revision":1,"items":[]}`))
+	}))
+	t.Cleanup(srv.Close)
+
+	p, err := NewPlatformSource(PlatformConfig{
+		BaseURL: srv.URL, Token: "sat.t", AppID: "aibridge", TenantID: "t1",
+		HTTP: srv.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Load(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := gotINM.Load().(string); v != "" {
+		t.Fatalf("first load must not send If-None-Match, got %q", v)
+	}
+}

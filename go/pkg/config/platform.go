@@ -64,10 +64,15 @@ type PlatformSource struct {
 
 	// forceNext 为 true 时，下一次 Load 会绕过 ETag 全量拉取。
 	//
-	// 为什么需要：实测发现平台的 ETag 在配置值变更后**可能不递增**
-	// （同一 revision/ETag 对应不同内容）。此时带 If-None-Match 会
-	// 一直拿到 304，永远读不到新值 —— TTL 兜底也随之失效。
-	// 收到 config.changed 事件说明"确实变了"，因此必须强制全量拉。
+	// 契约 §9.6（2026-12-08 修订）已把这写成**硬要求**：
+	//
+	//   > 收到 config.changed → 无视 TTL / ETag，立即全量拉取并应用
+	//   > 没有事件时按 TTL 轮询，If-None-Match 只用于省流量，
+	//   > **不要**用 ETag 或 revision 的值判断"变没变"
+	//   > 重连/重启后第一次拉取**不要**带 If-None-Match
+	//
+	// 早期草案用 `W/"<revision>"` 作 ETag，而 revision 进程重启后归零，
+	// 会让客户端拿到 304 永远读不到新配置（我方实测发现并反馈）。
 	forceNext atomic.Bool
 }
 
@@ -265,15 +270,22 @@ func (p *PlatformSource) fetch(ctx context.Context, etag string) (
 	// 声明成 string 会导致整条响应解码失败
 	// （实测：json: cannot unmarshal number into Go struct field
 	//  .revision of type string）—— 与之前 Inbound.TrustLevel 同类问题。
+	// 契约 2026-12-08 起：etag 是**内容摘要**（对有效值取哈希），
+	// 且同时出现在**响应体**与 header。优先取 body（更规范），回退 header。
 	var parsed struct {
 		Revision flexibleString `json:"revision"`
+		ETag     string         `json:"etag"`
 		Items    []configItem   `json:"items"`
 	}
 	if derr := json.NewDecoder(resp.Body).Decode(&parsed); derr != nil {
 		return nil, "", "", ttl, false, fmt.Errorf("config: decode: %w", derr)
 	}
 
-	return parsed.Items, string(parsed.Revision), resp.Header.Get("ETag"),
+	respETag := parsed.ETag
+	if respETag == "" {
+		respETag = resp.Header.Get("ETag")
+	}
+	return parsed.Items, string(parsed.Revision), respETag,
 		p.parseTTL(resp.Header), false, nil
 }
 
