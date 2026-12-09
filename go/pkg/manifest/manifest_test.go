@@ -488,3 +488,29 @@ func TestPermissionModuleMustEqualAppID(t *testing.T) {
 		}
 	}
 }
+
+// TestOutboundOnlyUsesNonRoutableBaseURL 断言 outbound-only 场景下
+// baseUrl 不用平台地址（否则平台误发 webhook 会静默"投递成功"）。
+//
+// 实测背景：平台的 /internal/events 被 SPA catch-all 接管，返回 200 + HTML。
+// 我们的 baseUrl 若指向平台自身，一旦平台启用 webhook 投递
+// （BASE_EVENT_OUTBOX=1）就会 POST 到自己 → 200 → 判定成功 →
+// 事件静默丢失且无死信告警。用 .invalid 保证误发时立即失败并进死信。
+func TestOutboundOnlyUsesNonRoutableBaseURL(t *testing.T) {
+	m := AIBridge("aibridge-anchnet", "", "1.0.0")
+
+	if m.Runtime.Reachability != "outbound-only" {
+		t.Fatalf("reachability = %q", m.Runtime.Reachability)
+	}
+	if m.Runtime.BaseURL != PlaceholderBaseURL {
+		t.Fatalf("baseUrl = %q, want placeholder %q", m.Runtime.BaseURL, PlaceholderBaseURL)
+	}
+	// 必须不可路由：.invalid 是 RFC 2606 保留 TLD
+	if !strings.HasSuffix(m.Runtime.BaseURL, ".invalid") {
+		t.Fatalf("baseUrl must use a reserved non-routable TLD, got %q", m.Runtime.BaseURL)
+	}
+	// 仍要是合法 URI（schema 要求 kind=remote 有合法 baseUrl）
+	if !strings.HasPrefix(m.Runtime.BaseURL, "http://") {
+		t.Fatalf("baseUrl must be a valid http URL, got %q", m.Runtime.BaseURL)
+	}
+}

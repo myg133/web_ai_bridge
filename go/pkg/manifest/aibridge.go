@@ -26,8 +26,22 @@ import "github.com/aibridge/ai-bridge/go/pkg/config"
 // upstreamMCP 也暂留环境变量：它是数组+对象的复杂结构，
 // 契约的 schema 子集（深度≤4、不支持 oneOf）能否表达需要实测，
 // 且它是运维配置而非业务策略。
+// PlaceholderBaseURL 是 outbound-only 场景下的占位 baseUrl。
+//
+// 为什么不用平台地址：我们的 baseUrl 若指向平台自身，而平台的
+// /internal/events 被 SPA catch-all 接管（返回 200 + HTML），
+// 一旦平台启用 webhook 投递（BASE_EVENT_OUTBOX=1）就会 POST 到自己、
+// 收到 200、判定"投递成功" —— 事件**静默丢失**且无死信告警。
+//
+// 用 .invalid（RFC 2606 保留 TLD，永不解析）能保证：一旦误发，
+// 立即连接失败 → 平台重试 → 进死信 → 有告警可查。
+const PlaceholderBaseURL = "http://aibridge.invalid"
+
 func AIBridge(appID, baseURL, version string) *Manifest {
 	appID = config.ResolveAppID(appID)
+	if baseURL == "" {
+		baseURL = PlaceholderBaseURL
+	}
 	return &Manifest{
 		ID:      appID,
 		Name:    "AI Bridge",
@@ -66,7 +80,9 @@ func AIBridge(appID, baseURL, version string) *Manifest {
 			// 全部失败并进死信。
 			Reachability:  "outbound-only",
 			EventDelivery: "long-poll",
-			BusinessPath:  "none",
+			// baseUrl 见 PlaceholderBaseURL 的说明：必须是不可路由地址，
+			// 不能填平台自身（否则平台误发 webhook 时会静默"成功"）。
+			BusinessPath: "none",
 			// 必须用空切片而非 nil：Go 的 nil slice 序列化成 null，
 			// 平台反序列化要求 sequence（实测返回 422
 			// "runtime.routes: invalid type: null, expected a sequence"）。

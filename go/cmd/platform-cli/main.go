@@ -63,7 +63,8 @@ func runManifest(args []string) int {
 	appID := fs.String("app", firstNonEmpty(os.Getenv("PLATFORM_APP_ID"), os.Getenv("AIBRIDGE_APP_ID")),
 		"application id (env PLATFORM_APP_ID, default aibridge)")
 	version := fs.String("version", "", "app version (x.y.z), required for push/activate")
-	runtimeURL := fs.String("runtime-url", "", "this app's public base URL, required for push")
+	runtimeURL := fs.String("runtime-url", manifest.PlaceholderBaseURL,
+		"public base URL; irrelevant for outbound-only (default: non-routable placeholder)")
 	dryRun := fs.Bool("dry-run", false, "validate locally and print the bundle without pushing")
 
 	if err := fs.Parse(args[1:]); err != nil {
@@ -75,8 +76,8 @@ func runManifest(args []string) int {
 
 	switch cmd {
 	case "push":
-		if *version == "" || *runtimeURL == "" {
-			fmt.Fprintln(os.Stderr, "push requires --version and --runtime-url")
+		if *version == "" {
+			fmt.Fprintln(os.Stderr, "push requires --version")
 			return 2
 		}
 		resolvedApp := config.ResolveAppID(*appID)
